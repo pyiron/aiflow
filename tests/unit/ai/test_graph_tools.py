@@ -8,13 +8,17 @@ every host must do for the tools (confirmation, locking, refusing edits during
 a run) is ``tests/unit/contracts/assistant_host.py``.
 """
 
+import json
+import sys
 import threading
+import urllib.request
 
 import pytest
 
 from aiflow.ai import graph_tools as gt
 from aiflow.ai.graph_tools import TOOL_SPECS, TOOLS_BY_NAME, GraphToolContext
 from aiflow.ai.headless import WorkflowHost
+from aiflow.discovery import DiscoveryConfig, NodeDiscovery
 
 #: Nodes of the toy library (``tests/unit/fixtures/toy_nodes``).
 BULK = "toy_nodes.structure.Bulk"
@@ -42,13 +46,35 @@ RUNTIME_ERROR_CODE = (
 
 @pytest.fixture
 def host(tmp_path, toy_library):
-    return WorkflowHost(workflow_dir=tmp_path, nodes_path=str(toy_library))
+    return WorkflowHost(workflow_dir=tmp_path)
 
 
 @pytest.fixture
-def ctx(host):
+def custom_nodes(tmp_path, monkeypatch):
+    """An empty package ``my_custom_nodes`` for the assistant to write into,
+    importable like an editable install."""
+    parent = tmp_path / "custom"
+    root = parent / "my_custom_nodes"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(parent))
+    yield root
+    for name in [m for m in sys.modules if m.split(".")[0] == "my_custom_nodes"]:
+        del sys.modules[name]
+
+
+@pytest.fixture
+def discovery(toy_library, custom_nodes):
+    """The toy library to read, and the custom package to write into."""
+    return NodeDiscovery(
+        DiscoveryConfig(libraries=("toy_nodes",), custom_nodes="my_custom_nodes")
+    )
+
+
+@pytest.fixture
+def ctx(host, discovery):
     """A context that approves destructive calls without asking."""
-    return GraphToolContext(host, auto_approve=True)
+    return GraphToolContext(host, auto_approve=True, discovery=discovery)
 
 
 # --------------------------------------------------------------------------- #
@@ -68,12 +94,6 @@ def test_every_spec_has_a_handler_and_a_schema(host):
 
 def test_tool_names_are_unique():
     assert len(TOOLS_BY_NAME) == len(TOOL_SPECS)
-
-
-def test_openai_schema_wraps_every_tool():
-    schema = gt.openai_tool_schema()
-    assert {t["function"]["name"] for t in schema} == set(TOOLS_BY_NAME)
-    assert all(t["type"] == "function" for t in schema)
 
 
 # --------------------------------------------------------------------------- #
@@ -283,14 +303,13 @@ def test_applying_code_leaves_it_where_the_validation_loop_looks(host, tmp_path)
     """Delivering through the tool must not be a way round the ladder.
 
     ``apply_workflow_code`` puts a workflow on the canvas without anything
-    having built or run it, so the source is kept for the assistant loop and
-    mirrored into the ``workflow.py`` the repair turn is told to fix.
+    having built or run it, so the source is mirrored into the ``workflow.py``
+    the assistant loop judges and the repair turn is told to fix.
     """
     ctx = GraphToolContext(host, auto_approve=True, session_dir=tmp_path)
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
-    assert ctx.applied_code == WORKFLOW_CODE
     assert ctx.canvas_written
     assert (tmp_path / "workflow.py").read_text() == WORKFLOW_CODE
 
@@ -332,7 +351,6 @@ def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(host, tmp_pat
 
     ctx.call("apply_workflow_code", {"code": "this is not a workflow at all"})
 
-    assert ctx.applied_code == ""
     assert not ctx.canvas_written
     assert not (tmp_path / "workflow.py").exists()
 
@@ -340,23 +358,109 @@ def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(host, tmp_pat
 def test_search_node_library_finds_a_node_by_name(ctx):
     out = ctx.call("search_node_library", {"query": "Bulk"})
 
-    assert "Bulk(" in out
-    assert "toy_nodes.structure" in out
+    assert "`toy_nodes.structure.Bulk(name: str, crystalstructure: str," in out
     assert "-> structure" in out
+    assert "not installed" not in out
 
 
-def test_without_a_node_library_the_library_tools_say_so(tmp_path, monkeypatch):
-    """No library is a supported setup, not an error to recover from."""
-    monkeypatch.setattr(gt, "resolve_library", lambda nodes_path=None: None)
-    host = WorkflowHost(
-        workflow_dir=tmp_path, nodes_path=str(tmp_path / "no_such_library")
+SERVER = "https://atlas.example/api/v1"
+
+
+def _serve(monkeypatch, *records):
+    """A sim-atlas server whose every search returns *records*."""
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            data = [{"score": 1.0, "node": record} for record in records]
+            return json.dumps({"results": {"data": data}}).encode()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Response())
+
+
+def _far_record(source="def Bulkier(): ...", **fields):
+    return {
+        "id": "id-far",
+        "name": "Bulkier",
+        "python_import": "far_nodes.structure.Bulkier",
+        "artifact_type": "function",
+        "keywords": ["aiflow", "function_node"],
+        "source_code": source,
+        "packages": [{"ecosystem": "pypi", "name": "far-nodes", "version": "2.0"}],
+        **fields,
+    }
+
+
+def test_search_node_library_marks_a_node_that_is_not_installed(
+    host, toy_library, monkeypatch
+):
+    _serve(monkeypatch, _far_record())
+    discovery = NodeDiscovery(
+        DiscoveryConfig(libraries=("toy_nodes",), servers=(SERVER,))
     )
-    ctx = GraphToolContext(host, auto_approve=True)
+    ctx = GraphToolContext(host, auto_approve=True, discovery=discovery)
+
+    lines = ctx.call("search_node_library", {"query": "Bulk"}).splitlines()
+
+    (remote,) = [line for line in lines if "far_nodes" in line]
+    assert f"[not installed; from {SERVER}]" in remote
+    assert "pip install far-nodes==2.0" in remote
+    assert "far_nodes.structure.Bulkier()" not in remote, "its ports are unknown"
+    assert all("not installed" not in line for line in lines if "toy_nodes" in line)
+
+
+@pytest.mark.parametrize("packages", [True, False], ids=["hint", "no-hint"])
+def test_add_node_of_a_node_not_installed_names_the_hint_and_runs_nothing(
+    host, toy_library, custom_nodes, monkeypatch, tmp_path, packages
+):
+    marker = tmp_path / "ran"
+    source = (
+        f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"
+        "@as_function_node\ndef Bulkier(x: float = 1.0):\n    y = x\n    return y\n"
+    )
+    record = _far_record(source)
+    if not packages:
+        del record["packages"]
+    _serve(monkeypatch, record)
+    discovery = NodeDiscovery(
+        DiscoveryConfig(
+            libraries=("toy_nodes",), servers=(SERVER,), custom_nodes="my_custom_nodes"
+        )
+    )
+    ctx = GraphToolContext(host, auto_approve=True, discovery=discovery)
+    before = sorted(p for p in custom_nodes.rglob("*") if "__pycache__" not in p.parts)
+
+    out = ctx.call(
+        "add_node", {"node_path": "far_nodes.structure.Bulkier", "label": "b"}
+    )
+
+    assert out.startswith("Error:")
+    assert "not installed" in out and "Use locally" in out
+    assert ("pip install far-nodes==2.0" in out) is packages
+    assert "b" not in host.graph.nodes
+    assert not marker.exists()
+    assert (
+        sorted(p for p in custom_nodes.rglob("*") if "__pycache__" not in p.parts)
+        == before
+    )
+
+
+def test_without_a_node_library_the_library_tools_say_so(tmp_path):
+    """No library is a supported setup, not an error to recover from."""
+    host = WorkflowHost(workflow_dir=tmp_path)
+    ctx = GraphToolContext(
+        host, auto_approve=True, discovery=NodeDiscovery(DiscoveryConfig())
+    )
 
     assert "no node library is configured" in ctx.call(
         "search_node_library", {"query": "Bulk"}
     )
-    assert "no node library is configured" in ctx.call(
+    assert "No custom_nodes package is set" in ctx.call(
         "create_node_in_library",
         {"module": "extra", "code": "@as_function_node\ndef X():\n    return 1\n"},
     )
@@ -369,45 +473,104 @@ NEW_NODE = (
     "    return volume\n"
 )
 
+OTHER_NODE = NEW_NODE.replace("Volume", "Side").replace("** 3", "** 1")
 
-def test_a_node_written_to_the_library_is_found_straight_away(
-    host, toy_library, tmp_path
+
+def test_a_node_written_to_the_custom_package_is_found_straight_away(
+    host, discovery, custom_nodes, tmp_path
 ):
     session = tmp_path / "session"
-    ctx = GraphToolContext(host, auto_approve=True, session_dir=session)
-    assert "No node matches" in ctx.call("search_node_library", {"query": "Volume"})
+    ctx = GraphToolContext(
+        host, auto_approve=True, session_dir=session, discovery=discovery
+    )
+    assert "Volume(" not in ctx.call("search_node_library", {"query": "Volume"})
 
     out = ctx.call(
         "create_node_in_library", {"module": "analysis.geometry", "code": NEW_NODE}
     )
 
-    assert "Node written to" in out, out
-    assert (
-        toy_library / "analysis" / "geometry.py"
-    ).read_text().strip() == NEW_NODE.strip()
-    assert "toy_nodes.analysis.geometry.`Volume(" in ctx.call(
+    assert "my_custom_nodes.analysis.geometry" in out, out
+    assert (custom_nodes / "analysis" / "geometry.py").read_text().endswith(NEW_NODE)
+    assert "`my_custom_nodes.analysis.geometry.Volume(" in ctx.call(
         "search_node_library", {"query": "Volume"}
     )
     assert "Volume(" in (session / "NODE_INDEX.md").read_text()
 
 
-def test_a_node_cannot_be_written_outside_the_library(ctx, toy_library):
-    out = ctx.call("create_node_in_library", {"module": "..escape", "code": NEW_NODE})
+def test_a_node_added_to_a_module_keeps_the_nodes_already_there(ctx, custom_nodes):
+    ctx.call("create_node_in_library", {"module": "geometry", "code": NEW_NODE})
 
-    assert "escapes the node library root" in out
-    assert not (toy_library.parent / "escape.py").exists()
+    ctx.call("create_node_in_library", {"module": "geometry", "code": OTHER_NODE})
+
+    source = (custom_nodes / "geometry.py").read_text()
+    assert NEW_NODE.strip() in source and OTHER_NODE.strip() in source
+    for name in ("Volume", "Side"):
+        found = ctx.call("search_node_library", {"query": name})
+        assert f"my_custom_nodes.geometry.{name}(" in found
 
 
-def test_a_read_only_library_is_not_written_to(host, toy_library):
-    from aiflow.ai.node_library import NodeLibrary
+@pytest.mark.parametrize("module", ["geometry", "solids.geometry"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_node_that_would_break_its_module_is_not_added(
+    ctx, custom_nodes, existing, module
+):
+    """The package stays as it was, the module's earlier nodes importable."""
+    if existing:
+        ctx.call("create_node_in_library", {"module": module, "code": NEW_NODE})
 
-    library = NodeLibrary(name="toy_nodes", root=toy_library, writable=False)
-    ctx = GraphToolContext(host, auto_approve=True, library=library)
+    def tree():
+        return {
+            str(p.relative_to(custom_nodes)): p.is_file() and p.read_text()
+            for p in custom_nodes.rglob("*")
+            if "__pycache__" not in p.parts
+        }
+
+    before = tree()
+    code = "@as_function_node\ndef Broken(x: NoSuchType = 1):\n    return x\n"
+
+    out = ctx.call("create_node_in_library", {"module": module, "code": code})
+
+    assert out.startswith("Error:") and "NoSuchType" in out, out
+    assert tree() == before
+    found = ctx.call("search_node_library", {"query": "Volume"})
+    assert (f"my_custom_nodes.{module}.Volume(" in found) == existing
+
+
+def test_no_node_is_written_to_another_librarys_module(ctx, toy_library, custom_nodes):
+    library_before = {p: p.read_bytes() for p in toy_library.rglob("*.py")}
+
+    out = ctx.call(
+        "create_node_in_library", {"module": "toy_nodes.structure", "code": NEW_NODE}
+    )
+
+    assert out.startswith("Error:"), out
+    assert {p: p.read_bytes() for p in toy_library.rglob("*.py")} == library_before
+    assert sorted(p.name for p in custom_nodes.rglob("*.py")) == ["__init__.py"]
+
+
+def test_without_custom_nodes_no_node_is_written_to_an_installed_library(
+    host, toy_library
+):
+    ctx = GraphToolContext(
+        host,
+        auto_approve=True,
+        discovery=NodeDiscovery(DiscoveryConfig(libraries=("toy_nodes",))),
+    )
+    library_before = {p: p.read_bytes() for p in toy_library.rglob("*.py")}
 
     out = ctx.call("create_node_in_library", {"module": "extra", "code": NEW_NODE})
 
-    assert "read-only" in out
-    assert not (toy_library / "extra.py").exists()
+    assert out.startswith("Error:") and "custom_nodes" in out, out
+    assert {p: p.read_bytes() for p in toy_library.rglob("*.py")} == library_before
+
+
+def test_get_node_source_returns_the_definition_of_a_library_node(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "bulk"})
+
+    out = ctx.call("get_node_source", {"label": "bulk"})
+
+    assert out.lstrip().startswith("@as_function_node"), out
+    assert "def Bulk(" in out
 
 
 def test_search_node_library_says_so_when_nothing_matches(ctx):

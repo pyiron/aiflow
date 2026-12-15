@@ -1,24 +1,39 @@
 """
 Unit tests for the agentic workflow-generation benchmark.
 
-No LLM is called: every Claude Code invocation is monkeypatched.  What is
-exercised for real is the validation ladder — including its child process and
-timeout — because that is what turns a generated file into a benchmark number.
+No LLM is called: the only harness the benchmark finds is a scripted one
+(``conftest.py``).  What is exercised for real is the validation ladder —
+including its child process and timeout — because that is what turns a
+generated file into a benchmark number.
 """
 
-import hashlib
+import dataclasses
 import json
+import math
 import pathlib
 import re
 import runpy
-import subprocess
 import types
 
 import pandas as pd
 import pytest
 
+from aiflow.ai.harness import Usage
+from aiflow.ai.node_index import NODE_INDEX_NAME
+from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
+from aiflow.core import Graph, Workflow
+from aiflow_evals import aggregate as ag
+from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import chat_logs as cl
+from aiflow_evals import condition as cn
+from aiflow_evals import ladder as ld
+from aiflow_evals import outcomes as oc
+from aiflow_evals import plot_style as ps
+from aiflow_evals import runner as rn
+from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
+from aiflow_evals.condition import RunCondition, build_condition
 
 EVALS_ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURES = EVALS_ROOT.parent / "tests" / "unit" / "fixtures" / "bench_workflows"
@@ -26,7 +41,7 @@ FIXTURES = EVALS_ROOT.parent / "tests" / "unit" / "fixtures" / "bench_workflows"
 
 #: For tests that read the real node library, which aiflow's CI does not install.
 needs_library = pytest.mark.skipif(
-    not wb.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
+    not ars.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
 )
 
 
@@ -46,9 +61,16 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 
 @pytest.mark.slow
-def test_scratch_ladder_passes_a_clean_solution():
-    result = wb.validate_workflow_file(
-        FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
+@pytest.mark.parametrize(
+    "guard", ["", '\nif __name__ == "__main__":\n    raise SystemExit(1)\n']
+)
+def test_scratch_ladder_passes_a_clean_solution(guard, tmp_path):
+    """The harness calls ``main()`` itself, never the program's entry point."""
+    solution = tmp_path / "solution.py"
+    solution.write_text((FIXTURES / "scratch_good.py").read_text() + guard)
+
+    result = ld.validate_workflow_file(
+        solution, timeout_s=120, arm="scratch", expect=BARRIER
     )
 
     assert result.stage == "complete"
@@ -63,8 +85,51 @@ def test_scratch_ladder_passes_a_clean_solution():
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("fixture", "arm", "expect"),
+    [
+        ("scratch_good.py", "scratch", BARRIER),
+        ("scratch_no_main.py", "scratch", BARRIER),
+        ("good.py", "aiflow", None),
+        ("implausible.py", "aiflow", BARRIER),
+        ("runtime_error.py", "aiflow", None),
+    ],
+)
+def test_the_validate_node_reports_the_ladders_verdict_as_one_splittable_value(
+    bench_nodes, fixture, arm, expect
+):
+    path = FIXTURES / fixture
+    ladder = ld.validate_workflow_file(path, timeout_s=120, arm=arm, expect=expect)
+    wf = Workflow("validate")
+    wf.validate = bench_nodes.ValidateWorkflow(
+        path=str(path),
+        timeout_s=120,
+        arm=arm,
+        expect_json=json.dumps(expect) if expect else "",
+    )
+    wf.fields = bench_nodes.Verdict(input=wf.validate.outputs.verdict)
+    wf.run()
+
+    split = {name: port.value for name, port in wf.fields.outputs.items()}
+    assert split == {
+        "stage": ladder.stage,
+        "syntax_ok": ladder.syntax_ok,
+        "constructs_ok": ladder.constructs_ok,
+        "executes_ok": ladder.executes_ok,
+        "plausible_ok": ladder.plausible_ok,
+        "roundtrip_ok": ladder.roundtrip_ok,
+        "error": ladder.error,
+        "n_nodes": ladder.n_nodes,
+        "n_edges": ladder.n_edges,
+        "measured_json": json.dumps(ladder.measured),
+        "c1_violations": ladder.c1_violations,
+        "c2_violations": ladder.c2_violations,
+    }
+
+
+@pytest.mark.slow
 def test_scratch_constructs_tier_requires_a_callable_main():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
     )
 
@@ -73,7 +138,7 @@ def test_scratch_constructs_tier_requires_a_callable_main():
 
 
 def test_scratch_constructs_tier_rejects_the_framework_statically():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_uses_aiflow.py",
         timeout_s=120,
         arm="scratch",
@@ -88,7 +153,7 @@ def test_scratch_constructs_tier_rejects_the_framework_statically():
 
 @pytest.mark.slow
 def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_nondeterministic.py",
         timeout_s=120,
         arm="scratch",
@@ -101,22 +166,22 @@ def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
 
 
 def test_check_no_framework_imports_names_the_offender():
-    assert wb.check_no_framework_imports("import numpy as np") == (True, "")
-    assert wb.check_no_framework_imports("from ase.build import bulk") == (True, "")
+    assert ld.check_no_framework_imports("import numpy as np") == (True, "")
+    assert ld.check_no_framework_imports("from ase.build import bulk") == (True, "")
 
-    ok, why = wb.check_no_framework_imports("import aiflow_nodes.atomistic")
+    ok, why = ld.check_no_framework_imports("import aiflow_nodes.atomistic")
     assert not ok and "aiflow_nodes" in why
 
-    ok, why = wb.check_no_framework_imports("from aiflow.core import Workflow")
+    ok, why = ld.check_no_framework_imports("from aiflow.core import Workflow")
     assert not ok and "aiflow" in why
 
     # A module whose name merely starts with a forbidden one is fine.
-    assert wb.check_no_framework_imports("import corefoundation")[0]
+    assert ld.check_no_framework_imports("import corefoundation")[0]
 
 
 def test_count_loc_ignores_blanks_and_comments():
     source = "import os\n\n# a comment\n\n   \nx = 1\n    # indented comment\ny = 2\n"
-    assert wb.count_loc(source) == 3
+    assert ld.count_loc(source) == 3
 
 
 # --------------------------------------------------------------------------- #
@@ -125,30 +190,30 @@ def test_count_loc_ignores_blanks_and_comments():
 
 
 def test_get_tasks_by_tier_and_limit():
-    everything = wb.get_tasks("all")
-    assert len(everything) == sum(len(v) for v in wb.TASK_SUITE.values())
-    assert wb.get_tasks("generic", limit=2) == wb.TASK_SUITE["generic"][:2]
-    assert len(wb.get_tasks("all", limit=3)) == 3
+    everything = ts.get_tasks("all")
+    assert len(everything) == sum(len(v) for v in ts.TASK_SUITE.values())
+    assert ts.get_tasks("generic", limit=2) == ts.TASK_SUITE["generic"][:2]
+    assert len(ts.get_tasks("all", limit=3)) == 3
 
 
 def test_get_tasks_rejects_unknown_tier():
     with pytest.raises(ValueError, match="Unknown tier"):
-        wb.get_tasks("nonsense")
+        ts.get_tasks("nonsense")
 
 
 def test_tier_of_round_trips_and_falls_back():
-    assert wb.tier_of(wb.TASK_SUITE["atomistic"][0]) == "atomistic"
-    assert wb.tier_of("something the user typed") == "custom"
+    assert ts.tier_of(ts.TASK_SUITE["atomistic"][0]) == "atomistic"
+    assert ts.tier_of("something the user typed") == "custom"
 
 
 def test_task_suite_is_a_faithful_view_of_the_specs():
-    assert set(wb.TASK_SUITE) == set(wb.TASK_SPECS)
-    for tier, specs in wb.TASK_SPECS.items():
-        assert wb.TASK_SUITE[tier] == [s.prompt for s in specs]
+    assert set(ts.TASK_SUITE) == set(ts.TASK_SPECS)
+    for tier, specs in ts.TASK_SPECS.items():
+        assert ts.TASK_SUITE[tier] == [s.prompt for s in specs]
 
 
 def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
-    specs = wb.TASK_SPECS["atomistic_hard"]
+    specs = ts.TASK_SPECS["atomistic_hard"]
     assert len(specs) >= 5
 
     for spec in specs:
@@ -163,19 +228,19 @@ def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
 
 
 def test_spec_and_expect_lookup_by_prompt():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    spec = wb.spec_of(task)
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    spec = ts.spec_of(task)
 
     assert spec is not None and spec.prompt == task
-    assert wb.expect_of(task) == spec.expect
-    assert wb.spec_of("a task nobody curated") is None
-    assert wb.expect_of("a task nobody curated") == {}
+    assert ts.expect_of(task) == spec.expect
+    assert ts.spec_of("a task nobody curated") is None
+    assert ts.expect_of("a task nobody curated") == {}
 
 
 def test_easy_atomistic_tier_survived_the_addition():
     """The old tier stays as a low-difficulty anchor for the ladder."""
-    assert len(wb.TASK_SPECS["atomistic"]) == 4
-    assert all(not s.expect for s in wb.TASK_SPECS["atomistic"])
+    assert len(ts.TASK_SPECS["atomistic"]) == 4
+    assert all(not s.expect for s in ts.TASK_SPECS["atomistic"])
 
 
 # --------------------------------------------------------------------------- #
@@ -186,7 +251,7 @@ def test_easy_atomistic_tier_survived_the_addition():
 @pytest.mark.slow
 @needs_library
 def test_mirror_keeps_the_library(tmp_path):
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert mirror.is_dir()
     assert (mirror / "atomistic").is_dir()
@@ -201,18 +266,19 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     # in, the agent's generated index advertises BenchSettings, WorkflowAgent
     # and RunBenchmarkSuite as nodes to compose with — the experiment showing
     # up in its own subject matter.
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert not (mirror / "benchmark.py").exists()
-    index = wb.build_node_index(mirror)
+    index = ars.build_node_index(mirror)
     for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
         assert leaked not in index, f"{leaked} is harness machinery, not a library node"
+    assert f"is the file `{mirror}/a/b.py`" in index, "the agent reads the mirror"
 
 
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     assert (
-        wb.build_node_library_mirror(allow_reference_workflows=True)
-        == wb.NODE_LIBRARY_ROOT
+        ars.build_node_library_mirror(allow_reference_workflows=True)
+        == ars.NODE_LIBRARY_ROOT
     )
 
 
@@ -224,13 +290,13 @@ def test_only_the_contaminated_case_reads_the_reference_workflows(
     """The example workflows solve benchmark tasks; a clean arm never sees them."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
-    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
-    mirror = wb.build_node_library_mirror(dest=tmp_path / "mirror")
-    live = wb.build_node_library_mirror(allow_reference_workflows=True)
+    monkeypatch.setattr(ars, "REFERENCE_WORKFLOWS", workflows)
+    mirror = ars.build_node_library_mirror(dest=tmp_path / "mirror")
+    live = ars.build_node_library_mirror(allow_reference_workflows=True)
 
-    assert str(workflows) not in wb.arm_dirs("aiflow", mirror)
-    assert str(workflows) in wb.arm_dirs("aiflow", live)
-    assert str(workflows) not in wb.arm_dirs("scratch")
+    assert str(workflows) not in ars.arm_dirs("aiflow", mirror)
+    assert str(workflows) in ars.arm_dirs("aiflow", live)
+    assert str(workflows) not in ars.arm_dirs("scratch")
 
 
 # --------------------------------------------------------------------------- #
@@ -269,7 +335,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
 @pytest.mark.slow
 @needs_library
 def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
-    index = wb.build_node_index(wb.NODE_LIBRARY_ROOT)
+    index = ars.build_node_index(ars.NODE_LIBRARY_ROOT)
 
     for probe in ("RunLammpsCalculation", "ListPotentials", "Bulk", "GRACE"):
         assert probe in index, f"{probe} is missing — the agent would grep for it"
@@ -287,12 +353,12 @@ def test_blame_skips_third_party_frames_and_names_the_library_node():
         "Traceback (most recent call last):\n"
         '  File "/tmp/run/workflow.py", line 12, in <module>\n'
         "    wf.run()\n"
-        f'  File "{wb.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
+        f'  File "{ars.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
         "    from matgl.ext.ase import M3GNetCalculator\n"
         '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
         "ImportError: cannot import name 'M3GNetCalculator'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "library"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "library"
 
 
 def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
@@ -302,14 +368,14 @@ def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
         "    path = resource_path.join(filename)\n"
         "AttributeError: 'str' object has no attribute 'join'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "agent"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "agent"
 
 
 def test_blame_of_a_wrong_number_is_the_agents_even_without_a_traceback():
     assert (
-        wb.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
+        ld.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
     )
-    assert wb.blame_error("") == "", "a task that passed is nobody's fault"
+    assert ld.blame_error("") == "", "a task that passed is nobody's fault"
 
 
 # --------------------------------------------------------------------------- #
@@ -331,69 +397,55 @@ def test_count_node_reuse_separates_imported_from_defined():
         "def helper():\n"  # undecorated → not a node
         "    return 1\n"
     )
-    assert wb.count_node_reuse(source) == (3, 2)
+    assert ld.count_node_reuse(source) == (3, 2)
 
 
 def test_count_node_reuse_survives_broken_source():
-    assert wb.count_node_reuse("def f(:") == (0, 0)
+    assert ld.count_node_reuse("def f(:") == (0, 0)
 
 
 @pytest.mark.slow
 def test_count_node_reuse_on_the_good_fixture():
     # The fixture is self-contained: both of its nodes are defined in the file.
-    reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
+    reused, new = ld.count_node_reuse((FIXTURES / "good.py").read_text())
     assert (reused, new) == (0, 2)
 
 
 # --------------------------------------------------------------------------- #
-#  Claude Code driver                                                          #
+#  The arms' prompts and file access                                           #
 # --------------------------------------------------------------------------- #
 
 
-CLAUDE_JSON = {
-    "type": "result",
-    "is_error": False,
-    "result": "wrote workflow.py",
-    "session_id": "sess-123",
-    "total_cost_usd": 0.42,
-    "num_turns": 7,
-}
-
-
-def _fake_claude(monkeypatch, payload=None, record=None):
-    """Replace ``subprocess.run`` inside workflow_bench with a canned reply."""
-
-    def fake_run(cmd, **kwargs):
-        if record is not None:
-            record.append((cmd, kwargs))
-        return subprocess.CompletedProcess(
-            cmd,
-            0,
-            stdout=json.dumps(payload if payload is not None else CLAUDE_JSON),
-            stderr="",
-        )
-
-    monkeypatch.setattr(wb.shutil, "which", lambda _: "/usr/bin/claude")
-    monkeypatch.setattr(wb.subprocess, "run", fake_run)
+def _render(arm, template, lib_dir=None, timeout_s=42, **own):
+    """Template *template* of *arm*'s prompt set, filled as the agent node fills it."""
+    values = ars.arm_prompt_values(arm, lib_dir or ars.NODE_LIBRARY_ROOT, timeout_s)
+    return ars.arm_prompt_set(arm).render(template, **{**values, **own})
 
 
 def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
-    gen = wb.generation_prompt("plot a sine wave", exec_timeout_s=42)
+    gen = _render("aiflow", "generate", task="plot a sine wave")
     assert "plot a sine wave" in gen
     assert "llm_workflow_guide.md" in gen
     assert "aiflow_nodes" in gen
     assert "42 seconds" in gen
     assert "must NOT call `wf.run()`" in gen
 
-    fix = wb.repair_prompt("executes", "ValueError: Input 'x' is not ready")
+    hint = STAGE_HINTS["executes"]
+    fix = _render(
+        "aiflow",
+        "repair",
+        stage="executes",
+        stage_hint=hint,
+        error="ValueError: Input 'x' is not ready",
+    )
     assert "executes" in fix
     assert "Input 'x' is not ready" in fix
-    assert wb.STAGE_HINTS["executes"] in fix
+    assert hint in fix
 
 
 def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
     task = "Compute the barrier_eV for something hard."
-    gen = wb.generation_prompt(task, arm="scratch")
+    gen = _render("scratch", "generate", task=task)
 
     assert task in gen
     assert "main()" in gen
@@ -401,71 +453,101 @@ def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
     assert "llm_workflow_guide.md" not in gen, "the scratch arm gets no aiflow guide"
     assert "wf.run()" not in gen
 
-    fix = wb.repair_prompt(
-        "plausible", "Implausible result: `barrier_eV` = 4000", arm="scratch"
+    # The loop fills `stage_hint` with the aiflow ladder's hint; the scratch
+    # template describes its own stages instead of using it.
+    fix = _render(
+        "scratch",
+        "repair",
+        stage="plausible",
+        stage_hint=STAGE_HINTS["plausible"],
+        error="Implausible result: `barrier_eV` = 4000",
     )
     assert "plausible" in fix
     assert "4000" in fix
-    assert wb.SCRATCH_STAGE_HINTS["plausible"] in fix
+    assert "`main()` returned, but the physical result" in fix
+    assert STAGE_HINTS["plausible"] not in fix
 
 
-def test_generation_prompt_tells_both_arms_where_to_put_the_answer():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    name = next(iter(wb.expect_of(task)))
+def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
+    """A placeholder nobody fills fails the turn, not the template file."""
+    loop_values = {
+        "task": "t",
+        "code": "c",
+        "stage": "executes",
+        "stage_hint": "h",
+        "error": "e",
+        "request": "r",
+        "violations": "v",
+    }
+    for arm in ars.ARMS:
+        for template in ("generate", "edit", "repair", "optimize", "followup"):
+            assert _render(arm, template, **loop_values)
 
-    aiflow = wb.generation_prompt(task, arm="aiflow")
-    scratch = wb.generation_prompt(task, arm="scratch")
 
+def test_the_task_text_tells_both_arms_where_to_put_the_answer():
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    expect = ts.expect_of(task)
+    name = next(iter(expect))
+
+    aiflow = ars.task_text(task, "aiflow", expect)
+    scratch = ars.task_text(task, "scratch", expect)
+
+    assert aiflow.startswith(task.strip()) and scratch.startswith(task.strip())
     assert f"`{name}`" in aiflow and f"`{name}`" in scratch
+    assert "labelled exactly" in aiflow and "`main()`" in scratch
     # Unscored tasks get no contract at all rather than an empty one.
-    assert "labelled exactly" not in wb.generation_prompt("do anything", arm="aiflow")
+    assert ars.task_text("do anything", "aiflow", {}) == "do anything"
+    pointed = ars.task_text("do anything", "aiflow", {}, potentials=True)
+    assert f"`./{ars.POTENTIALS_NAME}`" in pointed
 
 
-def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
-    calls = []
-    _fake_claude(monkeypatch, record=calls)
+def test_file_access_differs_by_arm(tmp_path):
     mirror = tmp_path / "mirror"
+    aiflow = ars.arm_policy("aiflow", tmp_path / "ws", mirror)
+    scratch = ars.arm_policy("scratch", tmp_path / "ws", mirror)
 
-    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow", lib_dir=mirror)
-    wb.run_claude_code("p", workdir=tmp_path, arm="scratch")
-
-    def added(cmd):
-        return {cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--add-dir"}
-
-    aiflow_dirs, scratch_dirs = added(calls[0][0]), added(calls[1][0])
+    aiflow_dirs = {str(d) for d in aiflow.readable}
+    scratch_dirs = {str(d) for d in scratch.readable}
 
     assert str(mirror) in aiflow_dirs
-    assert str(wb.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
+    assert str(ars.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
         "the mirror replaces the real repo"
     )
-    assert str(wb.AIFLOW_GUIDES_DIR) in aiflow_dirs
+    assert str(ars.AIFLOW_GUIDES_DIR) in aiflow_dirs
 
-    assert scratch_dirs == set(wb.scratch_lib_dirs()), (
+    assert scratch_dirs == set(ars.scratch_lib_dirs()), (
         "the scratch arm may read the third-party stack, and nothing of aiflow"
     )
-    assert str(wb.SITE_PACKAGES) not in scratch_dirs, (
+    assert str(ars.SITE_PACKAGES) not in scratch_dirs, (
         "granting site-packages wholesale also grants core/ and pyiron_ai/, "
         "which live in it"
     )
+    guide = ars.AIFLOW_GUIDES_DIR / "llm_workflow_guide.md"
+    assert aiflow.check("read", str(guide)) == ""
+    assert scratch.check("read", str(guide)), "the scratch arm reads no aiflow guide"
+    for policy in (aiflow, scratch):
+        assert policy.check("write", str(tmp_path / "ws" / "x.py")) == ""
+        assert policy.check("write", str(mirror / "x.py")), "only the workspace"
+        assert not policy.execute and not policy.network, "the agent runs nothing"
 
 
 def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     """``core`` is the framework this arm exists without; ``aiflow.ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
-    ``aiflow_evals/workflow_bench.py`` needs no import and hands over the
+    ``aiflow_evals/task_suite.py`` needs no import and hands over the
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
-    granted = wb.scratch_lib_dirs()
+    granted = ars.scratch_lib_dirs()
     assert granted, "the scratch arm must be able to read something"
     for root in granted:
         top = pathlib.Path(root).name
-        assert top not in wb.SCRATCH_HIDDEN
-        assert pathlib.Path(root).parent == wb.SITE_PACKAGES
+        assert top not in ars.SCRATCH_HIDDEN
+        assert pathlib.Path(root).parent == ars.SITE_PACKAGES
 
-    for pkg in wb.SCRATCH_HIDDEN:
-        installed = wb.SITE_PACKAGES / pkg
+    for pkg in ars.SCRATCH_HIDDEN:
+        installed = ars.SITE_PACKAGES / pkg
         if not installed.is_dir():
             continue
         assert not any(
@@ -475,58 +557,39 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
 
 
 def test_the_scratch_arm_can_still_read_the_stack_it_has_to_drive():
-    granted = {pathlib.Path(d).name for d in wb.scratch_lib_dirs()}
+    granted = {pathlib.Path(d).name for d in ars.scratch_lib_dirs()}
     for pkg in ("numpy", "ase"):
-        if (wb.SITE_PACKAGES / pkg).is_dir():
+        if (ars.SITE_PACKAGES / pkg).is_dir():
             assert pkg in granted
 
 
 def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
     """A package the prompt offers but the grant omits is wasted wall clock."""
+    template = ars.arm_prompt_set("scratch").templates["generate"]
     offered = set(
-        re.findall(
-            r"`([a-z_]+)`",
-            wb.SCRATCH_GEN_PROMPT.split("3. Use ONLY")[1].split("\n4.")[0],
-        )
+        re.findall(r"`([a-z_]+)`", template.split("3. Use ONLY")[1].split("\n4.")[0])
     )
     offered -= {"main", "aiflow", "core", "aiflow_nodes"}
     assert offered, "the prompt should still name the stack"
-    assert offered <= set(wb.SCRATCH_PACKAGES), (
-        f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
+    assert offered <= set(ars.SCRATCH_PACKAGES), (
+        f"named in the prompt but not granted: {sorted(offered - set(ars.SCRATCH_PACKAGES))}"
     )
 
 
 def test_the_scratch_prompts_name_the_real_roots():
     for text in (
-        wb.generation_prompt("do a thing", arm="scratch"),
-        wb.repair_prompt("syntax", "boom", arm="scratch"),
+        _render("scratch", "generate", task="do a thing"),
+        _render("scratch", "repair", stage="syntax", stage_hint="", error="boom"),
     ):
-        for root in wb.scratch_lib_dirs():
+        for root in ars.scratch_lib_dirs():
             assert root in text
 
 
-def test_both_arms_run_bare_when_the_benchmark_asks(monkeypatch, tmp_path):
-    """Otherwise the aiflow score depends on where the kernel was started.
-
-    Without isolation the agent auto-discovers the repo's own CLAUDE.md, which
-    states the reserved port names and the output-label rule — part of what the
-    benchmark is trying to measure.  ``--bare`` itself must not be used: it
-    silently drops Write, Grep and Glob.
-    """
-    calls = []
-    _fake_claude(monkeypatch, record=calls)
-
-    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow", bare=True)
-    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow")
-    wb.run_claude_code("p", workdir=tmp_path, arm="scratch")
-
-    def isolated(cmd):
-        return "--setting-sources" in cmd and "--settings" in cmd
-
-    assert isolated(calls[0][0])
-    assert not isolated(calls[1][0]), "the GUI assistant keeps the user's own setup"
-    assert isolated(calls[2][0]), "scratch is isolated whatever the caller asks"
-    assert not any("--bare" in c[0] for c in calls)
+def test_both_arms_are_isolated_from_the_operators_agent_setup(tmp_path):
+    """Otherwise the aiflow score depends on where the kernel was started:
+    the repo's own agent instructions state rules the benchmark measures."""
+    for arm in ars.ARMS:
+        assert ars.arm_policy(arm, tmp_path).isolated
 
 
 # --------------------------------------------------------------------------- #
@@ -573,7 +636,7 @@ def _synthetic_results(arm="aiflow"):
                 "cost_usd": 0.5,
                 "num_turns": turns,
                 "total_tokens_in": 2000 * turns,
-                "total_tokens_cache_created": 1500 * turns,
+                "total_tokens_cache_write": 1500 * turns,
                 "total_tokens_cache_read": 10000 * turns,
                 "total_tokens_out": 800 * turns,
                 "workflow_path": f"/runs/{arm}/{slug}/workflow.py",
@@ -601,7 +664,7 @@ def _two_arm_results():
 
 
 def test_summarize_reports_ladder_and_repair_curve():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
@@ -622,7 +685,7 @@ def test_summarize_reports_ladder_and_repair_curve():
 
 
 def test_summarize_adds_one_row_per_tier():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
 
     assert set(stats["group"]) == {"overall", "generic", "aiflow_nodes", "atomistic"}
     generic = stats[stats["group"] == "generic"].iloc[0]
@@ -631,7 +694,7 @@ def test_summarize_adds_one_row_per_tier():
 
 
 def test_summarize_splits_the_two_arms():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     groups = set(stats["group"])
 
     assert {"arm=aiflow", "arm=scratch"} <= groups
@@ -647,7 +710,7 @@ def test_summarize_splits_the_two_arms():
 
 
 def test_summarize_scores_plausibility_over_scored_tasks_only():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 8 rows, of which 2 (one atomistic per arm) carry an acceptance range.
@@ -662,30 +725,30 @@ def test_summarize_scores_plausibility_over_scored_tasks_only():
 
 
 def test_summarize_omits_the_arm_rows_for_a_single_arm_run():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     assert not any(str(g).startswith("arm=") for g in stats["group"])
 
 
 def test_format_summary_prints_the_arm_comparison():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "aiflow vs. from scratch" in text
     assert "mean LOC" in text
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
 
 
 def test_summarize_handles_an_empty_frame():
-    assert len(wb.summarize(pd.DataFrame())) == 0
-    assert wb.format_summary(pd.DataFrame()) == "no results"
+    assert len(ag.summarize(pd.DataFrame())) == 0
+    assert ag.format_summary(pd.DataFrame()) == "no results"
 
 
 def test_format_summary_mentions_every_tier():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
     assert "<= 1 repair(s)" in text
     assert "sonnet" in text
@@ -700,37 +763,37 @@ def test_a_report_without_a_repair_budget_still_reports():
     """A cached group run can restore with its budget port left at None."""
     df = _synthetic_results()
 
-    stats = wb.summarize(df, max_repairs=None)
+    stats = ag.summarize(df, max_repairs=None)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "executes_le_3_repairs_pct" in overall.index
-    assert "no results" not in wb.format_summary(stats, df)
+    assert "no results" not in ag.format_summary(stats, df)
 
 
 def test_the_missing_budget_is_read_off_the_data_when_it_exceeds_the_default():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(None, df) == 7
-    assert "executes_le_7_repairs_pct" in wb.summarize(df, max_repairs=None).columns
+    assert ag.resolve_max_repairs(None, df) == 7
+    assert "executes_le_7_repairs_pct" in ag.summarize(df, max_repairs=None).columns
 
 
 def test_a_stated_budget_always_wins_over_the_data():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(2, df) == 2
-    assert wb.resolve_max_repairs("2", df) == 2
+    assert ag.resolve_max_repairs(2, df) == 2
+    assert ag.resolve_max_repairs("2", df) == 2
 
 
 def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
-    assert wb.resolve_max_repairs(None, None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs("soon", None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs(None, pd.DataFrame()) == wb.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs("soon", None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, pd.DataFrame()) == ag.DEFAULT_MAX_REPAIRS
     assert (
-        wb.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
-        == wb.DEFAULT_MAX_REPAIRS
+        ag.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
+        == ag.DEFAULT_MAX_REPAIRS
     )
 
 
@@ -740,12 +803,12 @@ def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
 
 
 def test_summarize_sums_the_token_budget():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 1 + 2 + 3 + 4 = 10 turns' worth of the per-turn fixture numbers.
     assert overall["total_tokens_in"] == 20_000
-    assert overall["total_tokens_cache_created"] == 15_000
+    assert overall["total_tokens_cache_write"] == 15_000
     assert overall["total_tokens_cache_read"] == 100_000
     assert overall["total_tokens_out"] == 8_000
     assert overall["tokens_total"] == 143_000
@@ -758,7 +821,7 @@ def test_summarize_sums_the_token_budget():
 
 
 def test_summarize_reports_cost_per_completed_task():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # $2.00 spent over four tasks, but only three of them produced anything.
@@ -771,16 +834,16 @@ def test_cost_per_solved_task_is_undefined_when_nothing_was_solved():
     df = _synthetic_results()
     df["final_stage"] = "executes_fail"
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_complete"] == 0
     assert overall["cost_per_solved_task"] != overall["cost_per_solved_task"]  # NaN
 
 
 def test_summarize_still_works_without_any_token_columns():
-    df = _synthetic_results().drop(columns=list(wb.TOKEN_COLUMNS) + ["num_turns"])
+    df = _synthetic_results().drop(columns=list(ag.TOKEN_COLUMNS) + ["num_turns"])
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "tokens_total" not in overall.index
@@ -789,7 +852,7 @@ def test_summarize_still_works_without_any_token_columns():
 
 def test_format_summary_shows_what_the_run_consumed():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens used (all turns)" in text
     assert "143,000" in text
@@ -801,7 +864,7 @@ def test_format_summary_shows_what_the_run_consumed():
 
 def test_the_arm_comparison_compares_token_cost_too():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens/task" in text
     assert "from cache" in text
@@ -814,67 +877,49 @@ def test_the_arm_comparison_compares_token_cost_too():
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.slow
-def test_the_report_finds_the_manifest_from_a_task_directory(tmp_path):
+def test_the_report_finds_the_manifest_from_a_task_directory(make_condition, tmp_path):
     run = tmp_path / "bench_runs"
     (run / "aiflow" / "a_task").mkdir(parents=True)
-    wb.write_freeze_manifest(
-        run,
-        model="sonnet",
-        tier="generic",
-        arms=["aiflow"],
-        max_repairs=3,
-        exec_timeout=300,
-    )
+    make_condition().write_manifest(run)
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    assert wb.find_freeze_manifest(df) == run / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == run / "freeze_manifest.json"
 
 
-def test_the_manifest_is_still_found_under_a_repetition(tmp_path):
+def test_the_manifest_beside_a_result_is_found_first(make_condition, tmp_path):
     rep = tmp_path / "bench_runs" / "rep_003"
-    (rep / "scratch" / "a_task").mkdir(parents=True)
-    wb.write_freeze_manifest(
-        rep,
-        model="opus",
-        tier="generic",
-        arms=["scratch"],
-        max_repairs=1,
-        exec_timeout=60,
-    )
-    df = pd.DataFrame({"task_dir": ["", str(rep / "scratch" / "a_task")]})
+    task_dir = rep / "scratch" / "a_task"
+    task_dir.mkdir(parents=True)
+    make_condition(model="opus").write_manifest(rep)
+    make_condition(model="haiku").write_manifest(task_dir)
+    df = pd.DataFrame({"task_dir": ["", str(task_dir)]})
 
-    assert wb.find_freeze_manifest(df) == rep / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == task_dir / "freeze_manifest.json"
 
 
-def test_the_summary_reports_what_the_run_was_made_with(tmp_path):
+def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path):
     run = tmp_path / "bench_runs"
     (run / "aiflow" / "a_task").mkdir(parents=True)
-    wb.write_freeze_manifest(
-        run,
-        model="sonnet",
-        tier="generic",
-        arms=["aiflow"],
-        max_repairs=3,
-        exec_timeout=300,
-        effort="high",
-    )
+    make_condition(effort="high", harness="deepagents").write_manifest(run)
     df = _synthetic_results()
     df["task_dir"] = str(run / "aiflow" / "a_task")
+    df["model_id"] = "claude-sonnet-4-5-20250929"
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "Provenance:" in text
-    assert "aiflow commit" in text
-    assert "gen prompt sha256" in text
-    assert "high" in text
+    for field in dataclasses.fields(RunCondition):
+        assert field.name in text, f"{field.name} is not reported"
+    assert "deepagents" in text and "high" in text
+    assert "a" * 12 in text and "a" * 13 not in text, "digests are shortened"
+    assert "claude-sonnet-4-5-20250929" in text, "the model as the provider ran it"
     assert str(run / "freeze_manifest.json") in text
 
 
 def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
     df = _synthetic_results()  # task_dir points nowhere on this machine
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "no freeze_manifest.json" in text
     assert "cannot be reproduced" in text
@@ -883,9 +928,9 @@ def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
 def test_a_frame_without_task_dirs_asks_for_no_provenance():
     df = _synthetic_results().drop(columns=["task_dir"])
 
-    assert wb.find_freeze_manifest(df) is None
-    assert "no freeze_manifest.json" in wb.format_summary(
-        wb.summarize(df, max_repairs=3), df
+    assert ag.find_freeze_manifest(df) is None
+    assert "no freeze_manifest.json" in ag.format_summary(
+        ag.summarize(df, max_repairs=3), df
     )
 
 
@@ -895,7 +940,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
     (run / "freeze_manifest.json").write_text("{not json")
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    lines = wb.format_provenance(df)
+    lines = ag.format_provenance(df)
 
     assert any("unreadable" in line for line in lines)
 
@@ -908,7 +953,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
 def test_task_table_keeps_one_row_per_task_with_its_evidence():
     df = _synthetic_results()
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == len(df)
     # The two columns the GUI turns into links; renaming either breaks them.
@@ -929,7 +974,7 @@ def test_task_table_keeps_one_row_per_task_with_its_evidence():
 
 
 def test_task_table_drops_the_columns_a_reader_does_not_click():
-    tasks = wb.task_table(_synthetic_results())
+    tasks = ag.task_table(_synthetic_results())
 
     for noisy in ("syntax_ok_first", "n_reused_nodes", "loc", "model"):
         assert noisy not in tasks.columns
@@ -939,10 +984,10 @@ def test_task_table_renders_an_older_results_csv():
     # A frame saved before the audit columns existed must still produce a table.
     df = _synthetic_results().drop(
         columns=["reasoning_path", "session_id", "task_dir", "num_turns"]
-        + list(wb.TOKEN_COLUMNS)
+        + list(ag.TOKEN_COLUMNS)
     )
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == 4
     assert "workflow_path" in tasks.columns
@@ -950,11 +995,11 @@ def test_task_table_renders_an_older_results_csv():
 
 
 def test_task_table_of_nothing_is_an_empty_table_not_an_error():
-    tasks = wb.task_table(pd.DataFrame())
+    tasks = ag.task_table(pd.DataFrame())
 
     assert len(tasks) == 0
     assert "workflow_path" in tasks.columns
-    assert wb.task_table(None) is not None
+    assert ag.task_table(None) is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -967,74 +1012,103 @@ def _chat_log(path, events):
     return path
 
 
+def _event(kind, text="", tool="", args=None):
+    return {"kind": kind, "text": text, "tool": tool, "args": args}
+
+
 _GEN_EVENTS = [
-    {"type": "system", "subtype": "init", "model": "claude-sonnet-4-5"},
+    _event("thinking", "the barrier needs a NEB run"),
+    _event("text", "Reading the node index first."),
+    _event("tool_call", tool="read", args={"path": "NODE_INDEX.md"}),
+    _event("tool_result", "no such file", tool="read"),
+    _event("error", "the model failed"),
     {
-        "type": "assistant",
-        "message": {
-            "content": [
-                {"type": "thinking", "thinking": "the barrier needs a NEB run"},
-                {"type": "text", "text": "Reading the node index first."},
-                {
-                    "type": "tool_use",
-                    "id": "t1",
-                    "name": "Read",
-                    "input": {"file_path": "NODE_INDEX.md"},
-                },
-            ]
-        },
+        "turn": {
+            "kind": "generate",
+            "cycle": 0,
+            "stage": "executes_fail",
+            "usage": {"cost_usd": 0.27, "tokens_in": 12000, "turns": 3},
+            "model_id": "claude-sonnet-4-5",
+            "error": "",
+            "timed_out": False,
+            "stopped": False,
+        }
     },
-    {
-        "type": "user",
-        "message": {
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": "t1",
-                    "is_error": True,
-                    "content": "no such file",
-                }
-            ]
-        },
-    },
-    {"type": "result", "subtype": "success", "total_cost_usd": 0.27},
 ]
 
 
 def test_render_chat_log_turns_the_event_stream_into_prose(tmp_path):
-    log = _chat_log(tmp_path / "chat_gen.jsonl", _GEN_EVENTS)
+    log = _chat_log(tmp_path / "chat_generate_0.jsonl", _GEN_EVENTS)
 
-    text = wb.render_chat_log([log], title="aiflow: compute a barrier")
+    text = cl.render_chat_log([log], title="aiflow: compute a barrier")
 
     assert "aiflow: compute a barrier" in text
-    assert "Session started on claude-sonnet-4-5." in text
     # Both what it said and what it was thinking — the point of the link.
     assert "the barrier needs a NEB run" in text
     assert "Reading the node index first." in text
-    # Tool calls are named with their most telling argument, failures marked.
-    assert "Read(NODE_INDEX.md)" in text
-    assert "⚠ Read failed: no such file" in text
+    # Tool calls are named with their argument, errors marked.
+    assert "read(NODE_INDEX.md)" in text
+    assert "⚠ the model failed" in text
+    # What the turn cost, and what the ladder made of its file.
+    assert "$0.2700" in text and "12k" in text
+    assert "executes" in text
     # No raw JSON survives into the transcript.
-    assert '"type":' not in text
+    assert '"kind":' not in text
+
+
+def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
+    """The log is the harness-neutral event stream: whatever wrote it, the
+    transcript reads it."""
+    from aiflow.ai.harness import Event, Turn
+    from aiflow.ai.loop import TurnRecord
+
+    def record(kind, cycle, text, stage):
+        turn = Turn(text, (Event("text", text),), Usage(cost_usd=0.01), "m-1")
+        return TurnRecord(kind, cycle, turn, stage)
+
+    written = cl.write_chat_logs(
+        tmp_path,
+        [
+            record("generate", 0, "first draft", "executes_fail"),
+            record("repair", 1, "fixed it", "complete"),
+            record("followup", 0, "the follow-up edit", "executes_fail"),
+            record("repair", 1, "fixed the follow-up", "complete"),
+        ],
+    )
+
+    assert [p.name for p in written] == [
+        "chat_generate_0.jsonl",
+        "chat_repair_1.jsonl",
+        "chat_followup_0.jsonl",
+        "chat_followup_repair_1.jsonl",
+    ]
+    text = cl.render_chat_log(written)
+    for said in (
+        "first draft",
+        "fixed it",
+        "the follow-up edit",
+        "fixed the follow-up",
+    ):
+        assert said in text
 
 
 def test_render_chat_log_notes_a_log_it_cannot_read(tmp_path):
-    text = wb.render_chat_log([tmp_path / "gone.jsonl"])
+    text = cl.render_chat_log([tmp_path / "gone.jsonl"])
 
     assert "cannot read gone.jsonl" in text
 
 
 def test_render_chat_log_notes_an_empty_log(tmp_path):
-    text = wb.render_chat_log([_chat_log(tmp_path / "chat_gen.jsonl", [])])
+    text = cl.render_chat_log([_chat_log(tmp_path / "chat_generate_0.jsonl", [])])
 
     assert "no events recorded" in text
 
 
 def test_a_truncated_log_line_does_not_sink_the_transcript(tmp_path):
-    log = tmp_path / "chat_gen.jsonl"
-    log.write_text(json.dumps(_GEN_EVENTS[1]) + '\n{"type": "assist', encoding="utf-8")
+    log = tmp_path / "chat_generate_0.jsonl"
+    log.write_text(json.dumps(_GEN_EVENTS[1]) + '\n{"kind": "te', encoding="utf-8")
 
-    text = wb.render_chat_log([log])
+    text = cl.render_chat_log([log])
 
     # A run killed mid-write leaves half a line; the rest is still readable.
     assert "Reading the node index first." in text
@@ -1042,28 +1116,29 @@ def test_a_truncated_log_line_does_not_sink_the_transcript(tmp_path):
 
 def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
     def _said(name, what):
-        return _chat_log(
-            tmp_path / name,
-            [
-                {
-                    "type": "assistant",
-                    "message": {"content": [{"type": "text", "text": what}]},
-                }
-            ],
-        )
+        return _chat_log(tmp_path / name, [_event("text", what)])
 
-    _said("chat_gen.jsonl", "first draft")
+    _said("chat_generate_0.jsonl", "first draft")
     _said("chat_repair_2.jsonl", "second repair")
     _said("chat_repair_10.jsonl", "tenth repair")
-    _said("chat_variant.jsonl", "the follow-up edit")
+    _said("chat_optimize_11.jsonl", "the optimization")
+    _said("chat_followup_0.jsonl", "the follow-up edit")
+    _said("chat_followup_repair_1.jsonl", "the follow-up's repair")
 
-    written = wb.write_reasoning_digest(tmp_path, "aiflow: a task")
+    written = cl.write_reasoning_digest(tmp_path, "aiflow: a task")
 
     assert written == str(tmp_path / "reasoning.md")
     text = pathlib.Path(written).read_text()
     order = [
         text.index(s)
-        for s in ("first draft", "second repair", "tenth repair", "the follow-up edit")
+        for s in (
+            "first draft",
+            "second repair",
+            "tenth repair",
+            "the optimization",
+            "the follow-up edit",
+            "the follow-up's repair",
+        )
     ]
     assert order == sorted(order), "repair 10 must not sort before repair 2"
     assert "aiflow: a task" in text
@@ -1071,19 +1146,19 @@ def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
 
 def test_a_run_that_kept_no_chat_logs_gets_no_transcript(tmp_path):
     # save_chat=False is a legitimate, cheaper configuration — not an error.
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
     assert not (tmp_path / "reasoning.md").exists()
 
 
 def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch):
-    _chat_log(tmp_path / "chat_gen.jsonl", _GEN_EVENTS)
+    _chat_log(tmp_path / "chat_generate_0.jsonl", _GEN_EVENTS)
 
     def no_write(self, *a, **k):
         raise OSError("read-only file system")
 
     monkeypatch.setattr(pathlib.Path, "write_text", no_write)
 
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1093,38 +1168,31 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
 @pytest.fixture
 def bench_nodes():
-    # The module the node *bodies* live in, which is the only one where
-    # patching `run_claude_code` takes effect: the bodies resolve that name
-    # from their own globals, so stubbing it on a module that merely
-    # re-exports the nodes patches nothing and runs a real, paid agent.
-    return pytest.importorskip("aiflow_evals.nodes")
+    import aiflow_evals.nodes
+
+    return aiflow_evals.nodes
 
 
-def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow"):
-    """Make ``claude`` a scripted writer: attempt *n* writes ``scripted_sources[n]``."""
-    attempts = {"n": 0}
+#: What each scripted turn reports having cost.
+TURN = Usage(tokens_in=100, tokens_out=10, cost_usd=0.1, turns=2, seconds=1.0)
 
-    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[kwargs.get("arm", arm)]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        idx = min(attempts["n"], len(scripted_sources) - 1)
-        target.write_text(scripted_sources[idx])
-        attempts["n"] += 1
-        return wb.ClaudeRun(
-            text="ok", session_id="sess-1", cost_usd=0.1, num_turns=2, seconds=1.0
-        )
 
-    monkeypatch.setattr(module, "run_claude_code", fake_claude)
-    # A scripted agent needs no binary, but the pre-flight probe does not know
-    # that — satisfy it so these tests pass on a machine without the CLI too.
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
-    return attempts
+def _scripted_agent(harness, scripted_sources, usage=TURN):
+    """Make the agent a scripted writer: turn *n* of the test writes
+    ``scripted_sources[n]`` (the last one from then on) as its arm's artifact."""
+
+    def respond(session, prompt, n):
+        name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
+        source = scripted_sources[min(n, len(scripted_sources) - 1)]
+        return harness.Script("ok", (harness.FileOp("write", name, source),), usage)
+
+    harness.respond = respond
 
 
 @pytest.mark.slow
-def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tmp_path):
+def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, harness, tmp_path):
     good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1144,38 +1212,65 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tm
     assert out.executes_ok and out.roundtrip_ok
     assert (out.n_reused_nodes, out.n_new_nodes) == (0, 2)
     assert out.cost_usd == pytest.approx(0.1)
+    assert (out.harness, out.model) == ("claude", "sonnet")
+    assert out.model_id == harness.reported("sonnet"), "as the provider reported it"
+
+
+@pytest.mark.slow
+def test_the_aiflow_arm_sends_the_assistants_own_prompts(
+    bench_nodes, harness, tmp_path, monkeypatch
+):
+    """What the benchmark measures is what ships: the assistant's prompt set,
+    filled with the library's values, and nothing of the benchmark's own."""
+    from aiflow.ai.loop import library_prompt_values, load_prompt_set
+
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# potentials\n")
+
+    node = bench_nodes.WorkflowAgent(
+        task=task,
+        workdir=str(tmp_path),
+        max_repairs=1,
+        exec_timeout_s=30,
+        run_variant=False,
+        verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    timeout = str(ts.spec_of(task).timeout_s)
+    values = {
+        **library_prompt_values([ars.arm_library(ars.NODE_LIBRARY_ROOT)]),
+        "timeout": timeout,
+    }
+    assistant = load_prompt_set("assistant")
+    generate, repair = harness.prompts
+    assert generate == assistant.render(
+        "generate",
+        **values,
+        task=ars.task_text(task, "aiflow", ts.expect_of(task), potentials=True),
+    )
+    assert f"./{ars.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
+    assert repair == assistant.render(
+        "repair",
+        **values,
+        stage="executes",
+        stage_hint=STAGE_HINTS["executes"],
+        error=normalise_error(out.first_error),
+    )
+    assert ars.arm_prompt_set("aiflow").sha256 == assistant.sha256
 
 
 @pytest.mark.slow
 def test_the_outcome_says_where_to_look_for_the_evidence(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """Every row carries its scratch dir, its session and its transcript."""
     good = (FIXTURES / "good.py").read_text()
-
-    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
-        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(good)
-        # The real CLI writes one stream-json event per line here; the node asks
-        # for it whenever save_chat is on.
-        chat = kwargs.get("chat_log_path")
-        assert chat, "save_chat=True must request a chat log"
-        pathlib.Path(chat).write_text(
-            json.dumps(
-                {
-                    "type": "assistant",
-                    "message": {
-                        "content": [
-                            {"type": "text", "text": "wiring the two nodes together"}
-                        ]
-                    },
-                }
-            )
-            + "\n"
-        )
-        return wb.ClaudeRun(text="ok", session_id="sess-xyz", cost_usd=0.1, num_turns=2)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    harness.respond = lambda session, prompt, n: harness.Script(
+        "wiring the two nodes together", (harness.FileOp("write", "workflow.py", good),)
+    )
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1190,11 +1285,18 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
     node.run()
     out = node.outputs.result.value
 
-    assert out.task_dir == str(tmp_path / "aiflow" / wb.task_dirname("anything"))
-    assert out.session_id == "sess-xyz"
+    assert out.task_dir == str(tmp_path / "aiflow" / cn.task_dirname("anything"))
+    assert out.session_id == harness.sessions[0].id
     assert out.exec_timeout_s == 120
     assert out.started_utc.endswith("+00:00")
-    # The transcript is rendered from the raw log, next to the snapshots.
+    # One neutral event log per turn, whatever the harness.
+    log = pathlib.Path(out.task_dir) / "chat_generate_0.jsonl"
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    assert {"kind": "tool_call", "text": "", "tool": "write"} | {
+        "args": {"path": "workflow.py"}
+    } in lines
+    assert lines[-1]["turn"]["stage"] == "complete"
+    # The transcript is rendered from those logs, next to the snapshots.
     assert out.reasoning_path == str(pathlib.Path(out.task_dir) / "reasoning.md")
     assert (
         "wiring the two nodes together" in pathlib.Path(out.reasoning_path).read_text()
@@ -1202,28 +1304,12 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
 
 
 def test_a_task_that_produced_no_file_still_has_a_transcript(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """The no-artifact case is the one where the reasoning is the only evidence."""
-
-    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
-        pathlib.Path(kwargs["chat_log_path"]).write_text(
-            json.dumps(
-                {
-                    "type": "assistant",
-                    "message": {
-                        "content": [
-                            {"type": "text", "text": "I could not find a node for this"}
-                        ]
-                    },
-                }
-            )
-            + "\n"
-        )
-        return wb.ClaudeRun(text="gave up", session_id="sess-1")
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    harness.respond = lambda session, prompt, n: harness.Script(
+        "I could not find a node for this"
+    )
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1238,6 +1324,7 @@ def test_a_task_that_produced_no_file_still_has_a_transcript(
     out = node.outputs.result.value
 
     assert out.final_stage == "no_file"
+    assert out.blamed_on == "agent"
     assert out.total_seconds >= 0.0
     assert (
         "I could not find a node for this"
@@ -1247,11 +1334,9 @@ def test_a_task_that_produced_no_file_still_has_a_transcript(
 
 @pytest.mark.slow
 def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1271,12 +1356,10 @@ def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
 
 
 @pytest.mark.slow
-def test_workflow_agent_counts_the_repair_that_fixed_it(
-    bench_nodes, monkeypatch, tmp_path
-):
+def test_workflow_agent_counts_the_repair_that_fixed_it(bench_nodes, harness, tmp_path):
     broken = (FIXTURES / "runtime_error.py").read_text()
     good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [broken, good], tmp_path)
+    _scripted_agent(harness, [broken, good])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1298,12 +1381,109 @@ def test_workflow_agent_counts_the_repair_that_fixed_it(
     assert out.last_error == ""
     assert out.cost_usd == pytest.approx(0.2)  # generation + one repair
     assert out.num_turns == 4
+    (repair,) = json.loads(out.repair_details_json)
+    assert (repair["stage_before"], repair["stage_after"]) == (
+        "executes_fail",
+        "complete",
+    )
+    assert (pathlib.Path(out.task_dir) / repair["snapshot_file"]).read_text() == good
 
 
 @pytest.mark.slow
-def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_path):
+def test_the_usage_columns_are_the_loops_usage_split_by_turn(
+    bench_nodes, harness, tmp_path, monkeypatch
+):
+    """Generation, repairs, optimization and the follow-up with its repairs:
+    every turn is charged to exactly one phase, and the totals are the loop's."""
+    good = (FIXTURES / "good.py").read_text()
     broken = (FIXTURES / "runtime_error.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [broken], tmp_path)
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
+    monkeypatch.setattr(ts, "variant_of", lambda _: ("Now for palladium.", {}))
+    # generate (broken) → repair (good) → optimize (good) → follow-up (broken)
+    # → follow-up repair (good); each turn costs its own amount.
+    sources = [broken, good, good + "# optimized\n", broken, good + "# varied\n"]
+    costs = [0.01, 0.02, 0.04, 0.08, 0.16]
+
+    def respond(session, prompt, n):
+        usage = Usage(
+            tokens_in=10**n, tokens_out=n, cost_usd=costs[n], turns=1, seconds=n + 1
+        )
+        return harness.Script(
+            "ok", (harness.FileOp("write", "workflow.py", sources[n]),), usage
+        )
+
+    harness.respond = respond
+    # The optimizer only runs on a workflow with violations to fix.
+    real = ld.validate_workflow_file
+
+    def with_violations(*args, **kwargs):
+        return dataclasses.replace(real(*args, **kwargs), c1_violations=1)
+
+    monkeypatch.setattr(ld, "validate_workflow_file", with_violations)
+
+    node = bench_nodes.WorkflowAgent(
+        task=task,
+        workdir=str(tmp_path),
+        exec_timeout_s=120,
+        max_repairs=1,
+        run_optimize=True,
+        verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert harness.turns == 5
+    assert out.gen_cost_usd == pytest.approx(0.01)
+    assert out.gen_tokens_in == 1 and out.gen_seconds == 1
+    assert out.repair_seconds == 2
+    (repair,) = json.loads(out.repair_details_json)
+    assert repair["cost_usd"] == pytest.approx(0.02)
+    assert (repair["tokens_in"], repair["tokens_out"]) == (10, 1)
+    assert out.optimize_cost_usd == pytest.approx(0.04)
+    assert out.optimize_seconds == 3
+    assert out.variant_cost_usd == pytest.approx(0.08 + 0.16)
+    assert out.variant_seconds == 4 + 5
+    assert out.cost_usd == pytest.approx(sum(costs))
+    assert out.total_tokens_in == 11111 and out.total_tokens_out == 10
+    assert out.num_turns == 5
+    assert out.optimize_ok and out.variant_ok
+    assert out.variant_diff_loc == 2, "measured against the optimized version"
+    # Each column describes its own version, although the follow-up's repair
+    # is numbered from 1 again, like the main task's.
+    task_dir = pathlib.Path(out.task_dir)
+    assert pathlib.Path(out.workflow_path).read_text() == good
+    assert out.loc == ld.count_loc(good)
+    assert pathlib.Path(out.optimized_path).read_text() == sources[2]
+    assert pathlib.Path(out.variant_path).read_text() == sources[4]
+    assert (task_dir / "workflow_attempt_1.py").read_text() == good
+    assert (task_dir / "workflow_attempt_2.py").read_text() == sources[2]
+    assert (task_dir / "workflow_followup_attempt_1.py").read_text() == sources[4]
+
+
+@pytest.mark.slow
+def test_an_unpriced_turn_leaves_the_cost_unknown(bench_nodes, harness, tmp_path):
+    """A harness that cannot price its model must not read as free."""
+    _scripted_agent(
+        harness, [(FIXTURES / "good.py").read_text()], Usage(tokens_in=5, turns=1)
+    )
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), exec_timeout_s=120, verbose=False
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.cost_usd is None and out.gen_cost_usd is None
+    assert out.total_tokens_cache_read is None
+    stats = ag.summarize(pd.DataFrame([dataclasses.asdict(out)])).iloc[0]
+    assert math.isnan(stats["cost_usd"])
+
+
+@pytest.mark.slow
+def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, harness, tmp_path):
+    broken = (FIXTURES / "runtime_error.py").read_text()
+    _scripted_agent(harness, [broken])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1323,59 +1503,22 @@ def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_pa
 
 
 @pytest.mark.slow
-def test_a_quiet_agent_run_asks_for_no_event_stream(bench_nodes, monkeypatch, tmp_path):
-    """``verbose=False`` must keep ``run_claude_code`` off its streaming path."""
-    seen = []
-
-    def fake_claude(prompt, workdir, **kwargs):
-        seen.append(kwargs.get("on_event"))
-        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(
-            (FIXTURES / "good.py").read_text()
-        )
-        return wb.ClaudeRun(text="ok", session_id="s", cost_usd=0.1, num_turns=1)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+def test_a_quiet_agent_run_prints_nothing(bench_nodes, harness, tmp_path, capsys):
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     bench_nodes.WorkflowAgent(
         task="anything", workdir=str(tmp_path), verbose=False
     ).run()
 
-    assert seen and all(cb is None for cb in seen)
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.slow
 def test_a_verbose_agent_run_narrates_the_tools_it_reaches_for(
-    bench_nodes, monkeypatch, tmp_path, capsys
+    bench_nodes, harness, tmp_path, capsys
 ):
     """The whole point of ``verbose``: a long task says what it is doing."""
-
-    def fake_claude(prompt, workdir, **kwargs):
-        on_event = kwargs.get("on_event")
-        assert on_event is not None, "verbose=True must request the event stream"
-        on_event({"type": "system", "subtype": "init", "model": "claude-test-1"})
-        on_event(
-            {
-                "type": "assistant",
-                "message": {
-                    "content": [
-                        {
-                            "type": "tool_use",
-                            "id": "t1",
-                            "name": "Write",
-                            "input": {"file_path": "workflow.py"},
-                        }
-                    ]
-                },
-            }
-        )
-        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(
-            (FIXTURES / "good.py").read_text()
-        )
-        return wb.ClaudeRun(text="ok", session_id="s", cost_usd=0.1, num_turns=1)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     bench_nodes.WorkflowAgent(
         task="plot a sine wave",
@@ -1384,24 +1527,44 @@ def test_a_verbose_agent_run_narrates_the_tools_it_reaches_for(
     ).run()
 
     out = capsys.readouterr().out
-    assert "Session started on claude-test-1." in out
-    assert "Write" in out and "workflow.py" in out
+    assert "write workflow.py" in out
     # Tagged by arm and task, so interleaved lines from a sweep stay readable.
-    assert "[aiflow/plot_a_sine_wave]" in out
+    assert "[aiflow/plot_a_sine_wave] write workflow.py" in out
+    assert "passed" in out
 
 
-def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        bench_nodes,
-        "run_claude_code",
-        lambda *a, **kw: wb.ClaudeRun(
-            is_error=True, error="claude timed out", seconds=1.0
-        ),
-    )
+@pytest.mark.slow
+def test_a_repair_that_writes_nothing_leaves_the_row_at_the_last_graded_version(
+    bench_nodes, harness, tmp_path
+):
+    """A repair turn that times out says nothing new about the file: the row
+    reports the version the ladder last graded, not a missing file."""
+    broken = (FIXTURES / "runtime_error.py").read_text()
+
+    def respond(session, prompt, n):
+        if n:
+            return harness.Script(timed_out=True)
+        return harness.Script("ok", (harness.FileOp("write", "workflow.py", broken),))
+
+    harness.respond = respond
+    node = _agent(bench_nodes, tmp_path, max_repairs=1)
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "executes_fail"
+    assert "deliberate failure" in out.last_error
+    assert out.blamed_on == "agent" and out.hit_repair_cap
+    assert "timed out" in out.agent_error
+    assert not out.timed_out, "the generation turn did not run out of time"
+
+
+def test_workflow_agent_records_a_missing_file(bench_nodes, harness, tmp_path):
+    harness.respond = lambda session, prompt, n: harness.Script(timed_out=True)
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
         workdir=str(tmp_path),
+        max_repairs=0,
         verbose=False,
     )
     node.run()
@@ -1409,23 +1572,23 @@ def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_pat
 
     assert out.final_stage == "no_file"
     assert out.repair_cycles == 0
-    assert "claude timed out" in out.last_error
+    assert not out.hit_repair_cap, "nothing was graded, so no repair was refused"
+    assert "timed out" in out.last_error
     assert out.timed_out
     assert out.blamed_on == "harness", (
         "running out of wall clock says nothing about the framework under test"
     )
+    assert not (pathlib.Path(out.task_dir) / oc.OUTCOME_NAME).exists(), (
+        "a turn that never measured anything is retried on resume, not frozen"
+    )
 
 
-def test_a_cli_that_never_started_is_blamed_on_the_harness(
-    bench_nodes, monkeypatch, tmp_path
+def test_a_harness_that_never_reached_the_model_is_blamed_on_the_harness(
+    bench_nodes, harness, tmp_path
 ):
-    """A missing CLI is a misconfiguration, not a verdict on the agent."""
-    monkeypatch.setattr(
-        bench_nodes,
-        "run_claude_code",
-        lambda *a, **kw: wb.ClaudeRun(
-            is_error=True, error="`claude` CLI not found", seconds=0.0
-        ),
+    """A misconfigured harness is not a verdict on the agent."""
+    harness.respond = lambda session, prompt, n: harness.Script(
+        error="authentication failed"
     )
 
     node = bench_nodes.WorkflowAgent(
@@ -1436,6 +1599,7 @@ def test_a_cli_that_never_started_is_blamed_on_the_harness(
 
     assert out.final_stage == "no_file"
     assert not out.timed_out  # it did not run out of time …
+    assert out.agent_error == "authentication failed"
     assert out.blamed_on == "harness", (  # … it never started
         "a harness that cannot launch the agent must not score as agent failure"
     )
@@ -1449,7 +1613,7 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
         ]
     )
 
-    banner = bench_nodes.warn_if_the_harness_never_ran(df)
+    banner = ag.warn_if_the_harness_never_ran(df)
 
     assert "NOT A RESULT" in banner
     assert "`claude` not found" in banner
@@ -1470,93 +1634,56 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
     ],
 )
 def test_the_not_a_result_banner_stays_quiet_on_real_results(bench_nodes, rows):
-    assert bench_nodes.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
+    assert ag.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
 
 
 @pytest.mark.slow
-def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
-    bench_nodes, monkeypatch, tmp_path
+def test_both_arms_get_the_same_ceilings_and_the_same_isolation(
+    bench_nodes, harness, tmp_path
 ):
-    """Three of six hard tasks died on the wall clock having written nothing."""
-    good = (FIXTURES / "good.py").read_text()
-    calls = {"n": 0}
-
-    def flaky(prompt, workdir, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return wb.ClaudeRun(
-                is_error=True, error="claude timed out after 1800s", seconds=1800.0
-            )
-        (pathlib.Path(workdir) / "workflow.py").write_text(good)
-        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=2, seconds=30.0)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", flaky)
-
-    node = bench_nodes.WorkflowAgent(
-        task="anything",
-        workdir=str(tmp_path),
-        exec_timeout_s=120,
-        verbose=False,
-    )
-    node.run()
-    out = node.outputs.result.value
-
-    assert calls["n"] == 2, "a timed-out generation is retried once"
-    assert out.final_stage == "complete"
-    assert not out.timed_out, "the retry succeeded, so the run did not time out"
-    assert out.gen_seconds == pytest.approx(1830.0), "both attempts are charged"
-
-
-@pytest.mark.slow
-def test_both_arms_get_the_same_ceilings(bench_nodes, monkeypatch, tmp_path):
     """An asymmetric ceiling measures the harness, not the framework."""
-    good = (FIXTURES / "good.py").read_text()
-    scratch_good = (FIXTURES / "scratch_good.py").read_text()
-    seen = []
-
-    def record(prompt, workdir, **kwargs):
-        seen.append(kwargs)
-        arm = kwargs.get("arm", "aiflow")
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(good if arm == "aiflow" else scratch_good)
-        return wb.ClaudeRun(session_id="s", seconds=1.0)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", record)
-
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
     for arm in ("aiflow", "scratch"):
-        node = bench_nodes.WorkflowAgent(
+        bench_nodes.WorkflowAgent(
             task="anything",
             workdir=str(tmp_path),
             exec_timeout_s=120,
             arm=arm,
             verbose=False,
-        )
-        node.run()
+        ).run()
 
-    assert len(seen) == 2
-    for kwargs in seen:
-        assert kwargs["timeout_s"] == wb.AGENT_TIMEOUT_S == 1800
-        assert kwargs["max_budget_usd"] == wb.AGENT_BUDGET_USD == 4.0
+    assert len(harness.sessions) == 2
+    for session in harness.sessions:
+        assert session.settings.timeout_s == ars.AGENT_TIMEOUT_S == 1800
+        assert session.settings.budget_usd == ars.AGENT_BUDGET_USD == 4.0
+        assert session.policy.isolated
+        assert session.closed
+    aiflow, scratch = harness.sessions
+    assert aiflow.policy == ars.arm_policy(
+        "aiflow", pathlib.Path(aiflow.policy.workspace), ""
+    )
+    assert scratch.policy == ars.arm_policy(
+        "scratch", pathlib.Path(scratch.policy.workspace)
+    )
 
 
 @pytest.mark.slow
 @needs_library
 def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     good = (FIXTURES / "good.py").read_text()
     scratch_good = (FIXTURES / "scratch_good.py").read_text()
 
-    def writer(prompt, workdir, **kwargs):
-        arm = kwargs.get("arm", "aiflow")
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(good if arm == "aiflow" else scratch_good)
-        return wb.ClaudeRun(session_id="s", seconds=1.0)
+    def respond(session, prompt, n):
+        arm = session.policy.workspace.parent.name
+        source = good if arm == "aiflow" else scratch_good
+        return harness.Script(
+            ops=(harness.FileOp("write", ars.ARM_ARTIFACT[arm], source),)
+        )
 
-    monkeypatch.setattr(bench_nodes, "run_claude_code", writer)
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# LAMMPS potentials\n")
+    harness.respond = respond
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# LAMMPS potentials\n")
 
     for arm in ("aiflow", "scratch"):
         bench_nodes.WorkflowAgent(
@@ -1567,18 +1694,18 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
             verbose=False,
         ).run()
 
-    indexes = list(pathlib.Path(tmp_path).rglob(wb.NODE_INDEX_NAME))
+    indexes = list(pathlib.Path(tmp_path).rglob(NODE_INDEX_NAME))
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
     assert "## aiflow_nodes." in indexes[0].read_text()
-    potentials = list(pathlib.Path(tmp_path).rglob(wb.POTENTIALS_NAME))
+    potentials = list(pathlib.Path(tmp_path).rglob(ars.POTENTIALS_NAME))
     assert len(potentials) == 1, "the potential list is library knowledge: aiflow only"
     assert potentials[0].parent == indexes[0].parent
 
 
 @pytest.mark.slow
 def test_a_single_node_workflow_is_not_counted_as_composition(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """A lone ``@as_function_node`` is a script wearing a decorator."""
     monolith = (
@@ -1589,7 +1716,7 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
         "wf = Workflow('mono')\n"
         "wf.everything = Everything(x=2.0)\n"
     )
-    _scripted_agent(monkeypatch, bench_nodes, [monolith], tmp_path)
+    _scripted_agent(harness, [monolith])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1606,9 +1733,9 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
 
 def test_every_hard_task_asks_a_second_question(bench_nodes):
     """The claim is about the second question; every hard task has to pose one."""
-    for spec in wb.TASK_SPECS["atomistic_hard"]:
+    for spec in ts.TASK_SPECS["atomistic_hard"]:
         assert spec.variant, f"no follow-up edit for {spec.prompt[:50]!r}"
-        variant, expect = wb.variant_of(spec.prompt)
+        variant, expect = ts.variant_of(spec.prompt)
         assert variant == spec.variant
         # A variant that keeps a range must keep one that is actually right for
         # it; where the physics moves, the range is dropped rather than faked.
@@ -1617,13 +1744,13 @@ def test_every_hard_task_asks_a_second_question(bench_nodes):
 
 
 def test_variant_prompt_is_the_same_shape_in_both_arms():
-    aiflow = wb.variant_prompt("Now do the same for copper.", arm="aiflow")
-    scratch = wb.variant_prompt("Now do the same for copper.", arm="scratch")
+    request = "Now do the same for copper."
+    aiflow = _render("aiflow", "followup", request=request)
+    scratch = _render("scratch", "followup", request=request)
 
     assert "workflow.py" in aiflow and "solution.py" in scratch
-    assert "Now do the same for copper." in aiflow
+    assert request in aiflow and request in scratch
     assert "in place" in aiflow and "in place" in scratch
-    assert wb.NODE_INDEX_NAME in aiflow
     assert "aiflow_nodes" not in scratch.replace("`aiflow` / `aiflow_nodes` remain", "")
     assert abs(len(aiflow) - len(scratch)) < 400, (
         "what is timed is the edit; a lopsided prompt would be measured instead"
@@ -1632,57 +1759,87 @@ def test_variant_prompt_is_the_same_shape_in_both_arms():
 
 def test_count_edit_measures_the_diff_not_the_length():
     before = "a\nb\nc\n"
-    assert wb.count_edit(before, before) == 0
-    assert wb.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
-    assert wb.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
+    assert ld.count_edit(before, before) == 0
+    assert ld.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
+    assert ld.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
     # A rewrite that happens to preserve the line count is not a small edit.
-    assert wb.count_edit(before, "x\ny\nz\n") == 6
+    assert ld.count_edit(before, "x\ny\nz\n") == 6
 
 
 @pytest.mark.slow
 def test_the_follow_up_edit_is_measured_in_both_arms(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
-    prompts = []
-
-    def agent(prompt, workdir, **kwargs):
-        prompts.append(prompt)
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[kwargs.get("arm", "aiflow")]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # First turn writes the solution; the follow-up turn edits two lines.
-        target.write_text(good if len(prompts) == 1 else good + "# varied\n# twice\n")
-        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=1, seconds=5.0)
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", agent)
-    # The real task's ranges would fail this stand-in fixture; the follow-up
+    scratch_good = (FIXTURES / "scratch_good.py").read_text()
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    # The real task's ranges would fail these stand-in fixtures; the follow-up
     # machinery is what is under test here, not the physics.
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
-
-    node = bench_nodes.WorkflowAgent(
-        task=task,
-        workdir=str(tmp_path),
-        exec_timeout_s=120,
-        verbose=False,
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
+    monkeypatch.setattr(
+        ts, "variant_of", lambda t: (ts.TASK_SPECS["atomistic_hard"][0].variant, {})
     )
-    node.run()
-    out = node.outputs.result.value
 
-    assert out.final_stage == "complete"
-    assert out.variant_attempted and out.variant_ok
-    assert out.variant_diff_loc == 2
-    assert out.variant_seconds == pytest.approx(5.0)
-    assert out.cost_usd == pytest.approx(0.2), "the follow-up turn is charged too"
-    assert "palladium" in prompts[-1], "the follow-up prompt states the change"
+    for arm, source in (("aiflow", good), ("scratch", scratch_good)):
+        seen = []
+
+        def respond(session, prompt, n, source=source, seen=seen):
+            seen.append(prompt)
+            name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
+            # First turn writes the solution; the follow-up turn edits two lines.
+            text = source if len(seen) == 1 else source + "# varied\n# twice\n"
+            usage = Usage(cost_usd=0.1, turns=1, seconds=5.0)
+            return harness.Script("ok", (harness.FileOp("write", name, text),), usage)
+
+        harness.respond = respond
+        node = bench_nodes.WorkflowAgent(
+            task=task, workdir=str(tmp_path), exec_timeout_s=120, arm=arm, verbose=False
+        )
+        node.run()
+        out = node.outputs.result.value
+
+        assert out.final_stage == "complete"
+        assert out.variant_attempted and out.variant_ok
+        assert out.variant_diff_loc == 2
+        assert out.variant_seconds == pytest.approx(5.0)
+        assert out.cost_usd == pytest.approx(0.2), "the follow-up turn is charged too"
+        assert "palladium" in seen[-1], "the follow-up prompt states the change"
+        assert pathlib.Path(out.variant_path).read_text().endswith("# twice\n")
 
 
 @pytest.mark.slow
-def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
+def test_the_follow_up_is_judged_on_its_own_ranges(
+    bench_nodes, harness, monkeypatch, tmp_path
+):
+    """Copper does not melt at aluminium's temperature."""
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    seen = []
+    real = ld.validate_workflow_file
+
+    def record(path, timeout_s=300, arm="aiflow", expect=None, **kwargs):
+        seen.append(expect)
+        return real(path, timeout_s=timeout_s, arm=arm, expect={}, **kwargs)
+
+    monkeypatch.setattr(ld, "validate_workflow_file", record)
+    monkeypatch.setattr(
+        ts, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
+    )
+    _scripted_agent(harness, [good, good + "# copper\n"])
+
+    bench_nodes.WorkflowAgent(
+        task=task, workdir=str(tmp_path), exec_timeout_s=120, verbose=False
+    ).run()
+
+    assert seen == [ts.expect_of(task), {"t_K": (1, 2)}]
+
+
+@pytest.mark.slow
+def test_the_follow_up_can_be_switched_off(bench_nodes, harness, monkeypatch, tmp_path):
+    good = (FIXTURES / "good.py").read_text()
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    _scripted_agent(harness, [good])
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1696,15 +1853,18 @@ def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
 
     assert out.final_stage == "complete"
     assert not out.variant_attempted and out.variant_diff_loc == 0
+    assert harness.turns == 1
 
 
 @pytest.mark.slow
-def test_a_task_that_never_passed_gets_no_follow_up(bench_nodes, monkeypatch, tmp_path):
+def test_a_task_that_never_passed_gets_no_follow_up(
+    bench_nodes, harness, monkeypatch, tmp_path
+):
     """The follow-up asks "now change it"; there has to be an *it*."""
     broken = (FIXTURES / "runtime_error.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
-    _scripted_agent(monkeypatch, bench_nodes, [broken], tmp_path)
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    _scripted_agent(harness, [broken])
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1716,6 +1876,7 @@ def test_a_task_that_never_passed_gets_no_follow_up(bench_nodes, monkeypatch, tm
     node.run()
 
     assert not node.outputs.result.value.variant_attempted
+    assert harness.turns == 1
 
 
 def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
@@ -1743,7 +1904,7 @@ def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
             },
         ]
     )
-    row = wb.summarize(df).iloc[0]
+    row = ag.summarize(df).iloc[0]
 
     assert row["n_variants"] == 1
     assert row["variant_ok_pct"] == 100.0
@@ -1753,9 +1914,9 @@ def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
 
 
 @pytest.mark.slow
-def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path):
+def test_workflow_agent_runs_the_scratch_arm(bench_nodes, harness, tmp_path):
     good = (FIXTURES / "scratch_good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path, arm="scratch")
+    _scripted_agent(harness, [good])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1776,13 +1937,14 @@ def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path)
     assert out.loc > 0
     # Node-reuse counting is meaningless when the library is forbidden.
     assert (out.n_reused_nodes, out.n_new_nodes) == (0, 0)
+    assert harness.prompts[0].startswith("You are writing a **plain Python**")
 
 
 @pytest.mark.slow
-def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp_path):
+def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, harness, tmp_path):
     banned = (FIXTURES / "scratch_uses_aiflow.py").read_text()
     good = (FIXTURES / "scratch_good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [banned, good], tmp_path, arm="scratch")
+    _scripted_agent(harness, [banned, good])
 
     node = bench_nodes.WorkflowAgent(
         task="anything",
@@ -1800,42 +1962,42 @@ def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp
     assert "Forbidden import" in out.first_error
     assert out.final_stage == "complete"
     assert out.repair_cycles == 1
+    assert "failed validation at the **constructs** stage" in harness.prompts[1]
 
 
 @pytest.mark.slow
 def test_workflow_agent_honours_a_hard_tasks_own_timeout(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """A 900 s NEB must not be failed by a timeout meant for toy graphs."""
     seen = []
-    good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    real_validate = wb.validate_workflow_file
+    real_validate = ld.validate_workflow_file
     monkeypatch.setattr(
-        bench_nodes,
+        ld,
         "validate_workflow_file",
         lambda path, timeout_s=300, **kw: (
             seen.append(timeout_s) or real_validate(path, timeout_s=timeout_s, **kw)
         ),
     )
 
-    task = wb.TASK_SUITE["atomistic_hard"][0]
+    task = ts.TASK_SUITE["atomistic_hard"][0]
     node = bench_nodes.WorkflowAgent(
         task=task,
         workdir=str(tmp_path),
         exec_timeout_s=30,
+        run_variant=False,
         verbose=False,
     )
     node.run()
 
-    assert seen and seen[0] == wb.spec_of(task).timeout_s > 30
+    assert seen and seen[0] == ts.spec_of(task).timeout_s > 30
 
 
 @pytest.mark.slow
-def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
-    good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+def test_scored_flag_follows_the_task(bench_nodes, harness, tmp_path):
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     node = bench_nodes.WorkflowAgent(
         task="an unscored task",
@@ -1855,8 +2017,8 @@ def test_node_library_mirror_node_hands_over_a_mirror(bench_nodes):
     node.run()
 
     lib = pathlib.Path(node.outputs.lib_dir.value)
-    assert lib.is_dir() and lib != wb.NODE_LIBRARY_ROOT
-    assert str(wb.REFERENCE_WORKFLOWS) not in wb.arm_dirs("aiflow", lib)
+    assert lib.is_dir() and lib != ars.NODE_LIBRARY_ROOT
+    assert str(ars.REFERENCE_WORKFLOWS) not in ars.arm_dirs("aiflow", lib)
 
 
 def test_stack_results_concatenates_the_arms(bench_nodes):
@@ -1904,6 +2066,24 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
     assert set(written["arm"]) == {"aiflow", "scratch"}
 
 
+WORKFLOW_FILES = sorted((EVALS_ROOT / "workflows").glob("*.py"))
+
+
+def test_the_benchmark_workflow_files_are_found():
+    # An empty glob would turn the parametrized test below into a skip.
+    assert {p.stem for p in WORKFLOW_FILES} == {
+        "workflow_agent_benchmark",
+        "workflow_agent_benchmark_compact",
+        "workflow_agent_benchmark_group",
+        "workflow_agent_benchmark_repeating",
+    }
+
+
+@pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda p: p.stem)
+def test_every_benchmark_workflow_file_builds_its_graph(path):
+    assert Graph.load_from_code(path).nodes
+
+
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     # The assembled canvas, which lives in the workflow module rather than
     # with the node definitions.
@@ -1945,6 +2125,7 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     # Every shared knob comes from the one settings node, so the two arms
     # cannot be given different models, budgets or repair allowances.
     for port in (
+        "harness",
         "model",
         "max_repairs",
         "exec_timeout_s",
@@ -1971,20 +2152,6 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     assert "store" not in wf.agent_scratch.inputs.keys()
 
 
-def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
-    # ``wf`` is the name _extract_graph picks first: it must be the
-    # RunBenchmarkSuite workflow so the GUI opens with a ``repeats`` port.
-    # BenchmarkSuite (the non-repeating group) has no ``repeats`` port, so
-    # checking for that port distinguishes the two without caring about the
-    # concrete node type (RunBenchmarkSuite is now a GroupNode itself).
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    node = compact.wf.benchmark
-    assert "repeats" in node.inputs.keys(), (
-        "compact.wf.benchmark must be RunBenchmarkSuite (which has a `repeats` "
-        "port), not BenchmarkSuite — the GUI loads `wf` first"
-    )
-
-
 def test_the_compact_canvas_wf_exposes_repeats_port(bench_nodes):
     compact = _load_workflow("workflow_agent_benchmark_compact")
     node = compact.wf.benchmark
@@ -2006,15 +2173,27 @@ def test_the_compact_canvas_wf_is_three_wired_nodes(bench_nodes):
         assert ("benchmark", sink, "max_repairs") in wiring
 
 
-def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
+def test_the_repeating_canvas_runs_the_suite_on_slurm_into_the_report(bench_nodes):
+    repeating = _load_workflow("workflow_agent_benchmark_repeating")
+    graph = repeating.wf._graph
+
+    assert set(graph.nodes) == {"slurm", "suite", "report", "figure"}
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+    assert ("slurm", "suite", "task_executor") in wiring
+    for sink in ("report", "figure"):
+        assert ("suite", sink, "df") in wiring
+        assert ("suite", sink, "max_repairs") in wiring
+
+
+def test_the_group_canvas_survives_expand_and_collapse(bench_nodes):
     # Expanding inlines the group's children into the parent graph by label,
     # so a label shared with a node already on the canvas drops the child and
     # re-points its edges at the group node itself.  Collapsing then removes
     # every child label — including the group's own — leaving edges with no
     # source, which the GUI reports as "Graph contains cycles".  That is what
     # clicking expand and then collapse used to do here.
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    graph = compact.wf_group._graph
+    canvas = _load_workflow("workflow_agent_benchmark_group")
+    graph = canvas.wf._graph
     outer = set(graph.nodes)
     inner = set(graph.nodes["benchmark"].subgraph.nodes)
     assert not (outer & inner), "a shared label is silently destructive"
@@ -2029,9 +2208,9 @@ def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
         graph.topological_sort()
 
 
-def test_the_compact_canvas_group_is_three_wired_nodes(bench_nodes):
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    graph = compact.wf_group._graph
+def test_the_group_canvas_is_three_wired_nodes(bench_nodes):
+    canvas = _load_workflow("workflow_agent_benchmark_group")
+    graph = canvas.wf._graph
 
     assert set(graph.nodes) == {"benchmark", "report", "figure"}
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
@@ -2047,8 +2226,9 @@ def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_node
     # only thing that notices when the originals move.
     group = bench_nodes.BenchmarkSuite()
 
-    assert group.inputs.max_budget_usd.value == wb.AGENT_BUDGET_USD
-    assert group.inputs.agent_timeout_s.value == wb.AGENT_TIMEOUT_S
+    assert group.inputs.max_budget_usd.value == ars.AGENT_BUDGET_USD
+    assert group.inputs.agent_timeout_s.value == ars.AGENT_TIMEOUT_S
+    assert group.inputs.harness.value == ars.DEFAULT_HARNESS
 
 
 def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
@@ -2062,8 +2242,8 @@ def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
         "allow_reference_workflows",
         "path",
         "max_workers",
+        "harness",
         "model",
-        "model_other",
         "arms",
         "max_repairs",
         "exec_timeout_s",
@@ -2097,15 +2277,16 @@ def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
     # different experiment from the canvas it replaces.
     wiring = {(e.source, e.target, e.targetHandle) for e in group.subgraph.edges}
     for arm in ("aiflow", "scratch"):
+        assert ("settings", f"agent_{arm}", "harness") in wiring
         assert ("settings", f"agent_{arm}", "model") in wiring
         assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
 
 
 @pytest.mark.slow
 @needs_library
-def test_the_group_node_sweeps_both_arms(bench_nodes, monkeypatch, tmp_path):
+def test_the_group_node_sweeps_both_arms(bench_nodes, harness, tmp_path):
     good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     group = bench_nodes.BenchmarkSuite(
         tier="generic",
@@ -2131,18 +2312,20 @@ def test_the_group_node_sweeps_both_arms(bench_nodes, monkeypatch, tmp_path):
     assert (tmp_path / "results.csv").is_file()
 
 
-def test_bench_settings_resolves_the_model_and_the_effort_flag(bench_nodes):
+def test_bench_settings_passes_any_harness_and_model_through(bench_nodes):
     node = bench_nodes.BenchSettings(model="sonnet", effort="default")
     node.run()
+    assert node.outputs.harness.value == ars.DEFAULT_HARNESS == "claude"
     assert node.outputs.model.value == "sonnet"
-    assert node.outputs.effort.value == "", "'default' must omit --effort"
+    assert node.outputs.effort.value == "", "'default' leaves it to the harness"
 
-    override = bench_nodes.BenchSettings(
-        model="sonnet", model_other="claude-opus-4-1", effort="high"
+    other = bench_nodes.BenchSettings(
+        harness="deepagents", model="openai:gpt-5", effort="high"
     )
-    override.run()
-    assert override.outputs.model.value == "claude-opus-4-1"
-    assert override.outputs.effort.value == "high"
+    other.run()
+    assert other.outputs.harness.value == "deepagents"
+    assert other.outputs.model.value == "openai:gpt-5"
+    assert other.outputs.effort.value == "high"
 
 
 @pytest.mark.parametrize(
@@ -2161,29 +2344,37 @@ def test_run_benchmark_suite_rejects_an_empty_task_list(bench_nodes, tmp_path):
         node.run()
 
 
-def test_run_benchmark_suite_refuses_to_start_without_the_cli(
-    bench_nodes, monkeypatch, tmp_path
+@pytest.mark.parametrize("name", ["claude", "no-such-harness"])
+def test_run_benchmark_suite_refuses_to_start_without_a_usable_harness(
+    bench_nodes, harness, tmp_path, name
 ):
-    """A run with no CLI is 0 % for the harness — better to stop than to report."""
-    monkeypatch.setattr(wb, "claude_bin", lambda: None)
-    node = bench_nodes.RunBenchmarkSuite(tasks=["anything"], workdir=str(tmp_path))
+    """A run with no agent is 0 % for the harness — better to stop than to report."""
+    harness.problem = "the agent SDK is not installed"
+    node = bench_nodes.RunBenchmarkSuite(
+        tasks=["anything"], harness=name, workdir=str(tmp_path)
+    )
 
     with pytest.raises(RuntimeError, match="refusing to start"):
         node.run()
+    assert not harness.sessions
 
 
-def test_bench_settings_warns_when_the_cli_is_missing(bench_nodes, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["claude", "no-such-harness"])
+def test_bench_settings_warns_when_the_harness_cannot_run(
+    bench_nodes, harness, capsys, name
+):
     """The canvas graph has no single place to stop, so it warns up front."""
-    monkeypatch.setattr(wb, "claude_bin", lambda: None)
+    harness.problem = "the agent SDK is not installed"
 
-    bench_nodes.BenchSettings().run()
+    bench_nodes.BenchSettings(harness=name).run()
 
-    assert wb.CLAUDE_BIN_ENV in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"`{name}` harness cannot run" in out
 
 
 @pytest.mark.slow
 def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """One node has to produce the same rows, files and manifest as the CLI."""
     sources = {
@@ -2191,20 +2382,12 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         "scratch": (FIXTURES / "scratch_good.py").read_text(),
     }
 
-    def fake_claude(prompt, workdir, model="sonnet", arm="aiflow", **kwargs):
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(sources[arm])
-        return wb.ClaudeRun(
-            session_id="sess-1",
-            cost_usd=0.1,
-            num_turns=1,
-            seconds=1.0,
-            model_id="claude-test-1",
-        )
+    def respond(session, prompt, n):
+        arm = session.policy.workspace.parent.name
+        write = harness.FileOp("write", ars.ARM_ARTIFACT[arm], sources[arm])
+        return harness.Script("ok", (write,), TURN)
 
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    harness.respond = respond
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=["anything"],
@@ -2214,7 +2397,9 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         repeats=2,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
+        max_budget_usd=0.75,
+        agent_timeout_s=99,
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2223,6 +2408,9 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     df = node.outputs.df.value
     assert len(df) == 4  # 1 task x 2 arms x 2 reps
+    assert {
+        (s.settings.budget_usd, s.settings.timeout_s) for s in harness.sessions
+    } == {(0.75, 99)}
     assert sorted(set(df["arm"])) == ["aiflow", "scratch"]
     assert sorted(set(df["rep"])) == ["rep_001", "rep_002"]
     assert set(df["final_stage"]) == {"complete"}
@@ -2233,15 +2421,22 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
     # at, and it is one level down.
     run_dir = pathlib.Path(node.outputs.run_dir.value)
     assert run_dir.parent == tmp_path.resolve()
-    assert run_dir.name.startswith("sonnet_")
+    assert run_dir.name.startswith("claude-sonnet_")
+    assert set(df["run_tag"]) == {run_dir.name}
 
+    # The condition that names the directory is the one recorded beside it
+    # and beside every result.
+    manifests = [run_dir / cn.MANIFEST_NAME] + [
+        pathlib.Path(d) / cn.MANIFEST_NAME for d in df["task_dir"]
+    ]
+    for path in manifests:
+        condition = RunCondition.from_manifest(json.loads(path.read_text()))
+        assert condition.tag() == run_dir.name
+    assert condition.harness == "claude" and condition.model == "sonnet"
+    assert (condition.budget_usd, condition.agent_timeout_s) == (0.75, 99)
+    assert set(df["model_id"]) == {harness.reported("sonnet")}
     for rep in ("rep_001", "rep_002"):
         assert (run_dir / rep / "results.csv").is_file()
-        manifest = json.loads((run_dir / rep / "freeze_manifest.json").read_text())
-        assert manifest["arms"] == ["aiflow", "scratch"]
-        assert manifest["model_alias"] == "sonnet"
-        assert manifest["tier"] == "custom"  # tasks were wired, not a tier
-        assert manifest["model_id_actual"] == "claude-test-1"
 
     # Repetitions only mean something aggregated — the node must do it.
     assert (run_dir / "stats_per_cell.csv").is_file()
@@ -2250,11 +2445,9 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
 @pytest.mark.slow
 def test_run_benchmark_suite_honours_a_single_arm_selection(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=["anything"],
@@ -2263,7 +2456,7 @@ def test_run_benchmark_suite_honours_a_single_arm_selection(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2300,7 +2493,7 @@ def test_task_suite_node_returns_the_curated_tasks(bench_nodes):
     node = bench_nodes.TaskSuite(tier="generic", limit=2)
     node.run()
 
-    assert node.outputs.tasks.value == wb.TASK_SUITE["generic"][:2]
+    assert node.outputs.tasks.value == ts.TASK_SUITE["generic"][:2]
 
 
 def test_task_list_node_drops_blank_slots(bench_nodes):
@@ -2593,44 +2786,15 @@ def test_two_tasks_that_start_alike_get_different_directories():
     a = "Build a bcc Fe supercell, relax it with EMT, and report the lattice constant"
     b = "Build a bcc Fe supercell, relax it with EMT, and report the cohesive energy"
 
-    assert wb.slugify(a) == wb.slugify(b), "precondition: the slugs do collide"
-    assert wb.task_dirname(a) != wb.task_dirname(b)
+    assert cn.slugify(a) == cn.slugify(b), "precondition: the slugs do collide"
+    assert cn.task_dirname(a) != cn.task_dirname(b)
     # The readable part survives — the hash disambiguates, it does not replace.
-    assert wb.task_dirname(a).startswith(wb.slugify(a))
+    assert cn.task_dirname(a).startswith(cn.slugify(a))
 
 
 def test_a_task_directory_name_ignores_incidental_whitespace():
     task = "Compute the mean of a vector"
-    assert wb.task_dirname(task) == wb.task_dirname(f"  {task}\n")
-
-
-def test_configurations_that_measure_different_things_get_different_tags():
-    base = dict(model="sonnet", max_repairs=3, exec_timeout_s=300)
-    tag = wb.run_config_tag(**base)
-
-    assert tag == wb.run_config_tag(**base), "the tag must be stable across calls"
-    assert tag.startswith("sonnet_"), "the model stays readable in the directory name"
-    for changed in (
-        dict(base, model="opus"),
-        dict(base, max_repairs=5),
-        dict(base, exec_timeout_s=600),
-        dict(base, effort="high"),
-        dict(base, run_optimize=True),
-        dict(base, allow_reference_workflows=True),
-    ):
-        assert wb.run_config_tag(**changed) != tag, f"{changed} must not reuse {tag}"
-
-
-def test_a_setting_that_only_selects_tasks_cannot_be_put_in_the_tag():
-    """`tier` and `limit` pick which tasks run; they do not change a result.
-
-    Accepting them would silently split the directory per tier, so the same
-    task run under two tiers would be paid for twice.  Rejecting an unknown key
-    also catches the opposite mistake: a new setting that *does* change the
-    measurement has to be added to RUN_CONFIG_KEYS deliberately.
-    """
-    with pytest.raises(ValueError, match="RUN_CONFIG_KEYS"):
-        wb.run_config_tag(model="sonnet", tier="generic")
+    assert cn.task_dirname(task) == cn.task_dirname(f"  {task}\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -2639,7 +2803,7 @@ def test_a_setting_that_only_selects_tasks_cannot_be_put_in_the_tag():
 
 
 def test_a_finished_result_survives_a_round_trip(tmp_path):
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything",
         arm="aiflow",
         run_tag="sonnet_abc123",
@@ -2647,9 +2811,9 @@ def test_a_finished_result_survives_a_round_trip(tmp_path):
         cost_usd=0.27,
         repair_cycles=2,
     )
-    assert wb.save_outcome(tmp_path, out)
+    assert oc.save_outcome(tmp_path, out)
 
-    back = wb.load_outcome(
+    back = oc.load_outcome(
         tmp_path, task="anything", arm="aiflow", run_tag="sonnet_abc123"
     )
     assert back == out
@@ -2661,13 +2825,13 @@ def test_a_harness_failure_is_never_recorded_as_a_result(tmp_path):
     Recording it would freeze one broken afternoon — a missing CLI, an expired
     login — into every run that followed, at no cost and with nothing to notice.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="no_file", blamed_on="harness"
     )
 
-    assert wb.save_outcome(tmp_path, out) is None
-    assert not (tmp_path / wb.OUTCOME_NAME).exists()
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.save_outcome(tmp_path, out) is None
+    assert not (tmp_path / oc.OUTCOME_NAME).exists()
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
@@ -2677,11 +2841,11 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     exactly the quiet drift that makes an extended run disagree with the run it
     extended.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="executes", blamed_on="agent"
     )
-    assert wb.save_outcome(tmp_path, out)
-    assert wb.load_outcome(tmp_path, task="anything").final_stage == "executes"
+    assert oc.save_outcome(tmp_path, out)
+    assert oc.load_outcome(tmp_path, task="anything").final_stage == "executes"
 
 
 @pytest.mark.parametrize(
@@ -2693,9 +2857,9 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     ],
 )
 def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
-    wb.save_outcome(
+    oc.save_outcome(
         tmp_path,
-        wb.BenchOutcome(
+        oc.BenchOutcome(
             task="anything",
             arm="aiflow",
             run_tag="sonnet_abc123",
@@ -2704,7 +2868,7 @@ def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
     )
     query = dict(task="anything", arm="aiflow", run_tag="sonnet_abc123")
     query.update(mismatch)
-    assert wb.load_outcome(tmp_path, **query) is None
+    assert oc.load_outcome(tmp_path, **query) is None
 
 
 @pytest.mark.parametrize(
@@ -2723,8 +2887,8 @@ def test_an_unreadable_record_costs_a_rerun_rather_than_an_error(tmp_path, corru
     A raise here would abort a whole suite over one unreadable file, and a
     lenient parse would put a number in the results table that no run produced.
     """
-    (tmp_path / wb.OUTCOME_NAME).write_text(corrupt)
-    assert wb.load_outcome(tmp_path) is None
+    (tmp_path / oc.OUTCOME_NAME).write_text(corrupt)
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
@@ -2734,12 +2898,12 @@ def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
     — and a defaulted zero is indistinguishable from a measured zero once it
     reaches the statistics.
     """
-    wb.save_outcome(tmp_path, wb.BenchOutcome(task="anything", final_stage="complete"))
-    blob = json.loads((tmp_path / wb.OUTCOME_NAME).read_text())
+    oc.save_outcome(tmp_path, oc.BenchOutcome(task="anything", final_stage="complete"))
+    blob = json.loads((tmp_path / oc.OUTCOME_NAME).read_text())
     blob["outcome"].pop("cost_usd")
-    (tmp_path / wb.OUTCOME_NAME).write_text(json.dumps(blob))
+    (tmp_path / oc.OUTCOME_NAME).write_text(json.dumps(blob))
 
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.load_outcome(tmp_path) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -2747,75 +2911,118 @@ def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def _agent(bench_nodes, tmp_path, model="sonnet", **kwargs):
-    return bench_nodes.WorkflowAgent(
+def _agent(bench_nodes, tmp_path, **kwargs):
+    settings = dict(
         task="anything",
-        model=model,
         max_repairs=0,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_variant=False,
         save_chat=False,
         verbose=False,
-        **kwargs,
     )
+    return bench_nodes.WorkflowAgent(**{**settings, **kwargs})
 
 
 @pytest.mark.slow
 def test_a_finished_task_is_reused_instead_of_paid_for_again(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     good = (FIXTURES / "good.py").read_text()
-    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     first = _agent(bench_nodes, tmp_path)
     first.run()
-    assert attempts["n"] == 1
+    assert harness.turns == 1
 
     second = _agent(bench_nodes, tmp_path)
     second.run()
 
-    assert attempts["n"] == 1, "the second run must not call the agent at all"
+    assert harness.turns == 1, "the second run must not call the agent at all"
     assert second.outputs.result.value == first.outputs.result.value
 
 
 @pytest.mark.slow
-def test_resume_off_measures_the_configuration_again(
-    bench_nodes, monkeypatch, tmp_path
-):
+def test_resume_off_measures_the_configuration_again(bench_nodes, harness, tmp_path):
     good = (FIXTURES / "good.py").read_text()
-    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     _agent(bench_nodes, tmp_path).run()
     _agent(bench_nodes, tmp_path, resume=False).run()
 
-    assert attempts["n"] == 2
+    assert harness.turns == 2
 
 
 @pytest.mark.slow
-def test_a_result_from_another_model_is_not_resumed_in_the_same_directory(
-    bench_nodes, monkeypatch, tmp_path
+def test_a_result_is_not_resumed_after_the_library_changed(
+    bench_nodes, harness, tmp_path
 ):
-    """The stored tag, not the path, is what keeps a reused result honest.
+    """What the agent reads is part of the condition, not only the settings."""
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(harness, [good])
+    lib = tmp_path / "mirror" / "aiflow_nodes"
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text("")
+    node = lib / "nodes.py"
+    node.write_text(
+        "from aiflow.core import as_function_node\n\n\n"
+        "@as_function_node('y')\n"
+        "def Double(x: float = 1.0):\n"
+        "    return 2 * x\n"
+    )
 
-    Callers that do not separate configurations by directory — the expandable
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+    assert harness.turns == 1, "the same library is reused"
+    node.write_text(node.read_text().replace("2 * x", "3 * x"))
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+
+    assert harness.turns == 2, "a changed library is measured again"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(model="opus"),
+        dict(max_budget_usd=1.0),
+        dict(agent_timeout_s=60),
+        dict(effort="high"),
+        dict(harness="fake"),
+    ],
+)
+def test_a_result_from_another_condition_is_not_resumed_in_the_same_directory(
+    bench_nodes, harness, tmp_path, change
+):
+    """The stored condition tag, not the path, is what keeps a reused result
+    honest.
+
+    Callers that do not separate conditions by directory — the expandable
     group canvas writes every run under one `path` — would otherwise report a
     Sonnet result as an Opus one, for free and without a trace.
     """
     good = (FIXTURES / "good.py").read_text()
-    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
-    _agent(bench_nodes, tmp_path, model="sonnet").run()
-    other = _agent(bench_nodes, tmp_path, model="opus")
+    _agent(bench_nodes, tmp_path).run()
+    other = _agent(bench_nodes, tmp_path, **{"model": "sonnet", **change})
     other.run()
+    again = _agent(bench_nodes, tmp_path, **{"model": "sonnet", **change})
+    again.run()
 
-    assert attempts["n"] == 2, "a different model has to be measured, not reused"
-    assert other.outputs.result.value.model == "opus"
+    assert harness.turns == 2, "another condition is measured, then reused"
+    result = other.outputs.result.value
+    assert result.model == change.get("model", "sonnet")
+    assert again.outputs.result.value == result
+    recorded = json.loads(
+        (pathlib.Path(result.task_dir) / cn.MANIFEST_NAME).read_text()
+    )
+    assert RunCondition.from_manifest(recorded).tag() == result.run_tag
 
 
 @pytest.mark.slow
 def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """The artifact of an interrupted run must not be adopted as this run's work.
 
@@ -2825,27 +3032,27 @@ def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     correct", and the harness grades last week's attempt as today's result.
     """
     good = (FIXTURES / "good.py").read_text()
-    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
-    stale_dir = tmp_path / "aiflow" / wb.task_dirname("anything")
+    stale_dir = tmp_path / "aiflow" / cn.task_dirname("anything")
     stale_dir.mkdir(parents=True)
     (stale_dir / "workflow.py").write_text("raise RuntimeError('wreckage')\n")
 
     node = _agent(bench_nodes, tmp_path)
     node.run()
 
-    assert attempts["n"] == 1, "the agent must be asked to do the work"
+    assert harness.turns == 1, "the agent must be asked to do the work"
     assert node.outputs.result.value.final_stage == "complete"
     assert "wreckage" not in (stale_dir / "workflow.py").read_text()
 
 
 @pytest.mark.slow
 def test_growing_the_repeats_only_pays_for_the_new_repetitions(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     """The whole point: repeats=1 then repeats=3 costs two runs, not four."""
     good = (FIXTURES / "good.py").read_text()
-    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     def suite(repeats):
         return bench_nodes.RunBenchmarkSuite(
@@ -2856,7 +3063,7 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
             repeats=repeats,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -2864,12 +3071,12 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
 
     first = suite(1)
     first.run()
-    assert attempts["n"] == 1
+    assert harness.turns == 1
 
     second = suite(3)
     second.run()
 
-    assert attempts["n"] == 3, "repetitions 2 and 3 are new; repetition 1 is not"
+    assert harness.turns == 3, "repetitions 2 and 3 are new; repetition 1 is not"
     assert sorted(set(second.outputs.df.value["rep"])) == [
         "rep_001",
         "rep_002",
@@ -2881,10 +3088,10 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
 
 @pytest.mark.slow
 def test_a_different_model_cannot_land_on_an_existing_runs_directory(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    _scripted_agent(harness, [good])
 
     def suite(**kwargs):
         node = bench_nodes.RunBenchmarkSuite(
@@ -2894,7 +3101,7 @@ def test_a_different_model_cannot_land_on_an_existing_runs_directory(
             repeats=1,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3026,12 +3233,12 @@ def test_the_palette_is_the_one_that_was_validated(bench_nodes):
     Re-ordering or substituting a hue is a real change — it has to go back
     through `validate_palette.js`, not through someone's eye.
     """
-    assert bench_nodes.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
-    assert bench_nodes.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
+    assert ps.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
+    assert ps.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
     # Ordered stages need one hue light->dark, and at least as many steps as
     # there are rungs to colour.
-    assert len(bench_nodes.LADDER_RAMP) >= len(bench_nodes.FINAL_STAGES)
-    assert bench_nodes.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
+    assert len(ps.LADDER_RAMP) >= len(ps.FINAL_STAGES)
+    assert ps.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
 
 
 # --------------------------------------------------------------------------- #
@@ -3039,21 +3246,11 @@ def test_the_palette_is_the_one_that_was_validated(bench_nodes):
 # --------------------------------------------------------------------------- #
 
 
-def _summary_agent(monkeypatch, bench_nodes, body, *, record=None):
-    """Stub the agent so it writes SUMMARY.md, the way the real one is asked to."""
-    calls = record if record is not None else {"n": 0}
-
-    def fake_claude(prompt, workdir, model="sonnet", **kwargs):
-        calls["n"] += 1
-        calls["prompt"] = prompt
-        (pathlib.Path(workdir) / "SUMMARY.md").write_text(body)
-        return wb.ClaudeRun(
-            text="done", session_id="s", cost_usd=0.02, num_turns=1, seconds=3.0
-        )
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
-    return calls
+def _summary_agent(harness, body, usage=Usage(cost_usd=0.02, turns=1, seconds=3.0)):
+    """Script the agent so it writes SUMMARY.md, the way the real one is asked to."""
+    harness.respond = lambda session, prompt, n: harness.Script(
+        "done", (harness.FileOp("write", "SUMMARY.md", body),), usage
+    )
 
 
 def _summarize(bench_nodes, df, tmp_path, **kwargs):
@@ -3074,13 +3271,13 @@ def _summarize(bench_nodes, df, tmp_path, **kwargs):
 
 @pytest.mark.slow
 def test_the_summary_places_the_figures_the_agent_asked_for(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
     body = (
         "# Benchmark summary\n\nAiflow wins.\n\n"
         "{{figure:figure}}\n\nAnd the failures:\n\n{{figure:failures}}\n"
     )
-    _summary_agent(monkeypatch, bench_nodes, body)
+    _summary_agent(harness, body)
 
     node = _summarize(bench_nodes, _two_arm_results(), tmp_path)
     report = node.outputs.report.value
@@ -3092,10 +3289,10 @@ def test_the_summary_places_the_figures_the_agent_asked_for(
 
 
 @pytest.mark.slow
-def test_a_figure_the_agent_forgot_is_still_shown(bench_nodes, monkeypatch, tmp_path):
+def test_a_figure_the_agent_forgot_is_still_shown(bench_nodes, harness, tmp_path):
     """A computed figure that is silently dropped is one the reader assumes
     does not exist."""
-    _summary_agent(monkeypatch, bench_nodes, "# Summary\n\nNo markers here.\n")
+    _summary_agent(harness, "# Summary\n\nNo markers here.\n")
 
     report = _summarize(bench_nodes, _two_arm_results(), tmp_path).outputs.report.value
 
@@ -3106,9 +3303,9 @@ def test_a_figure_the_agent_forgot_is_still_shown(bench_nodes, monkeypatch, tmp_
 
 
 @pytest.mark.slow
-def test_a_summary_without_a_heading_is_given_one(bench_nodes, monkeypatch, tmp_path):
+def test_a_summary_without_a_heading_is_given_one(bench_nodes, harness, tmp_path):
     """The panel decides a string is markdown from its first characters."""
-    _summary_agent(monkeypatch, bench_nodes, "Just prose, no heading at all.\n")
+    _summary_agent(harness, "Just prose, no heading at all.\n")
 
     report = _summarize(
         bench_nodes, _synthetic_results(), tmp_path
@@ -3117,8 +3314,8 @@ def test_a_summary_without_a_heading_is_given_one(bench_nodes, monkeypatch, tmp_
 
 
 @pytest.mark.slow
-def test_the_summary_is_written_beside_the_results(bench_nodes, monkeypatch, tmp_path):
-    _summary_agent(monkeypatch, bench_nodes, "# S\n\n{{figure:cost}}\n")
+def test_the_summary_is_written_beside_the_results(bench_nodes, harness, tmp_path):
+    _summary_agent(harness, "# S\n\n{{figure:cost}}\n", Usage(turns=1))
 
     node = _summarize(bench_nodes, _two_arm_results(), tmp_path)
 
@@ -3138,22 +3335,25 @@ def test_the_summary_is_written_beside_the_results(bench_nodes, monkeypatch, tmp
 
 @pytest.mark.slow
 def test_the_agent_is_given_numbers_and_never_the_images(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
-    calls = _summary_agent(
-        bench_nodes=bench_nodes, monkeypatch=monkeypatch, body="# S\n"
-    )
-    _summarize(bench_nodes, _two_arm_results(), tmp_path)
+    _summary_agent(harness, "# S\n")
+    _summarize(bench_nodes, _two_arm_results(), tmp_path, harness="fake", model="m-2")
 
-    prompt = calls["prompt"]
+    (session,) = harness.sessions
+    (prompt,) = session.prompts
     assert "stats.md" in prompt and "summary.txt" in prompt
     assert "base64" not in prompt
     # It is told which markers exist so it can place them, not what they show.
     assert "{{figure:failures}}" in prompt
+    # One turn of the harness and model asked for, confined to its workspace.
+    assert session.settings.model == "m-2"
+    assert session.policy.isolated and not session.policy.readable
+    assert session.closed
 
 
-def test_an_empty_frame_never_reaches_the_agent(bench_nodes, monkeypatch, tmp_path):
-    calls = _summary_agent(monkeypatch, bench_nodes, "# S\n")
+def test_an_empty_frame_never_reaches_the_agent(bench_nodes, harness, tmp_path):
+    _summary_agent(harness, "# S\n")
 
     node = bench_nodes.SummarizeBenchmark(
         df=pd.DataFrame(),
@@ -3164,33 +3364,36 @@ def test_an_empty_frame_never_reaches_the_agent(bench_nodes, monkeypatch, tmp_pa
     )
     node.run()
 
-    assert calls["n"] == 0, "a report was invented over an empty frame"
+    assert not harness.sessions, "a report was invented over an empty frame"
     assert "Nothing to summarise" in node.outputs.report.value
     assert node.outputs.path.value == ""
 
 
-def test_a_missing_cli_costs_nothing_and_says_so(bench_nodes, monkeypatch, tmp_path):
-    calls = _summary_agent(monkeypatch, bench_nodes, "# S\n")
-    monkeypatch.setattr(wb, "claude_bin", lambda: None)
+@pytest.mark.parametrize("name", ["claude", "no-such-harness"])
+def test_a_harness_that_cannot_run_costs_nothing_and_says_so(
+    bench_nodes, harness, tmp_path, name
+):
+    _summary_agent(harness, "# S\n")
+    harness.problem = "the agent SDK is not installed"
 
     node = bench_nodes.SummarizeBenchmark(
-        df=_synthetic_results(), summary="x", run_dir=str(tmp_path), verbose=False
+        df=_synthetic_results(),
+        summary="x",
+        run_dir=str(tmp_path),
+        harness=name,
+        verbose=False,
     )
     node.run()
 
-    assert calls["n"] == 0
-    assert node.outputs.report.value.startswith("# No `claude` CLI")
+    assert not harness.sessions
+    assert node.outputs.report.value.startswith(f"# The `{name}` harness is not")
     assert node.outputs.path.value == ""
 
 
 def test_an_agent_that_writes_nothing_is_reported_not_papered_over(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, tmp_path
 ):
-    def writes_nothing(prompt, workdir, model="sonnet", **kwargs):
-        return wb.ClaudeRun(text="I could not", is_error=True, error="budget exceeded")
-
-    monkeypatch.setattr(bench_nodes, "run_claude_code", writes_nothing)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    harness.respond = lambda session, prompt, n: harness.Script(error="budget exceeded")
 
     node = bench_nodes.SummarizeBenchmark(
         df=_synthetic_results(), summary="x", run_dir=str(tmp_path), verbose=False
@@ -3203,49 +3406,28 @@ def test_an_agent_that_writes_nothing_is_reported_not_papered_over(
     assert node.outputs.path.value == ""
 
 
-def test_the_summary_prompt_is_recorded_in_the_freeze_manifest(tmp_path):
-    """A report is an artifact of the prompt that wrote it."""
-    wb.write_freeze_manifest(
-        tmp_path,
-        model="sonnet",
-        tier="generic",
-        arms=["aiflow"],
-        max_repairs=3,
-        exec_timeout=300,
-    )
-    manifest = json.loads((tmp_path / "freeze_manifest.json").read_text())
-
-    assert (
-        manifest["summary_prompt_sha256"]
-        == hashlib.sha256(wb.SUMMARY_PROMPT.encode()).hexdigest()
-    )
-
-
 # --------------------------------------------------------------------------- #
 #  The graded artifact, and the one the follow-up edited                       #
 # --------------------------------------------------------------------------- #
 
 
-def _agent_that_then_varies(monkeypatch, bench_nodes, good):
+def _agent_that_then_varies(harness, good, monkeypatch, bench_nodes):
     """Scripted agent: the first turn solves, every later turn edits the file."""
-    turns = []
 
-    def agent(prompt, workdir, **kwargs):
-        turns.append(prompt)
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[kwargs.get("arm", "aiflow")]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(good if len(turns) == 1 else good + f"# edit {len(turns)}\n")
-        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=1, seconds=5.0)
+    def respond(session, prompt, n):
+        text = good if n == 0 else good + f"# edit {n}\n"
+        usage = Usage(cost_usd=0.1, turns=1, seconds=5.0)
+        return harness.Script(
+            "ok", (harness.FileOp("write", "workflow.py", text),), usage
+        )
 
-    monkeypatch.setattr(bench_nodes, "run_claude_code", agent)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
-    return turns
+    harness.respond = respond
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
 
 @pytest.mark.slow
 def test_the_graded_workflow_is_not_the_one_the_variant_edited(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """The row's numbers describe the file before the follow-up rewrote it.
 
@@ -3254,10 +3436,10 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
     variant — the graded solution having been overwritten by a later turn.
     """
     good = (FIXTURES / "good.py").read_text()
-    _agent_that_then_varies(monkeypatch, bench_nodes, good)
+    _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         verbose=False,
@@ -3277,7 +3459,7 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
 
 @pytest.mark.slow
 def test_the_optimizer_does_not_destroy_the_graded_snapshot(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """With both extra turns enabled, the scored file still has to survive.
 
@@ -3286,10 +3468,17 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     optimizer's, and no snapshot of the graded version was left at all.
     """
     good = (FIXTURES / "good.py").read_text()
-    _agent_that_then_varies(monkeypatch, bench_nodes, good)
+    _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
+    # The optimizer only runs on a workflow with violations to fix.
+    real = ld.validate_workflow_file
+    monkeypatch.setattr(
+        ld,
+        "validate_workflow_file",
+        lambda *a, **kw: dataclasses.replace(real(*a, **kw), c2_violations=2),
+    )
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_optimize=True,
@@ -3301,23 +3490,22 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
 
     assert out.optimize_attempted and out.variant_attempted
     assert pathlib.Path(out.workflow_path).read_text() == good
-    # Three distinct files: what was graded, what the optimizer made, what the
-    # follow-up made.
-    paths = {out.workflow_path, out.optimized_path, out.variant_path}
-    assert len(paths) == 3 and all(paths)
+    assert pathlib.Path(out.optimized_path).read_text() == good + "# edit 1\n"
+    assert pathlib.Path(out.variant_path).read_text() == good + "# edit 2\n"
+    assert (out.c2_violations, out.c2_violations_after) == (2, 2)
 
 
 @pytest.mark.slow
 def test_a_run_with_no_follow_up_still_points_at_the_workflow(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """Nothing edits the file, so there is nothing to snapshot around."""
     good = (FIXTURES / "good.py").read_text()
-    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    _scripted_agent(harness, [good])
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_variant=False,
@@ -3326,7 +3514,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     node.run()
     out = node.outputs.result.value
 
-    assert out.workflow_path.endswith(wb.ARM_ARTIFACT["aiflow"])
+    assert out.workflow_path.endswith(ars.ARM_ARTIFACT["aiflow"])
     assert out.variant_path == "" and out.optimized_path == ""
 
 
@@ -3338,7 +3526,7 @@ def test_the_results_table_links_both_the_solution_and_the_variant():
     linked = dict(gu.LINK_COLUMNS)
     assert linked["workflow_path"] == "workflow"
     assert linked["variant_path"] == "variant"
-    assert {"workflow_path", "variant_path"} <= set(wb.TASK_TABLE_COLUMNS)
+    assert {"workflow_path", "variant_path"} <= set(ag.TASK_TABLE_COLUMNS)
 
 
 # --------------------------------------------------------------------------- #
@@ -3353,7 +3541,7 @@ def test_the_measured_quantity_becomes_a_column():
             "measured_json": ['{"barrier_eV": 0.71}', '{"a0_angstrom": 3.52}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["measured_a0_angstrom"].iloc[1] == 3.52
@@ -3374,7 +3562,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
             "variant_measured_json": ['{"barrier_eV": 0.93}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["variant_measured_barrier_eV"].iloc[0] == 0.93
@@ -3387,7 +3575,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
 def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
     """A malformed blob must never take the rest of the table down with it."""
     df = pd.DataFrame({"measured_json": ['{"barrier_eV": 0.71}', blob]})
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert pd.isna(out["measured_barrier_eV"].iloc[1])
@@ -3395,8 +3583,8 @@ def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
 
 def test_expand_measured_leaves_a_frame_without_measurements_alone():
     df = pd.DataFrame({"task": ["a"], "cost_usd": [0.1]})
-    assert wb.expand_measured(df).equals(df)
-    assert wb.expand_measured(pd.DataFrame()).empty
+    assert ag.expand_measured(df).equals(df)
+    assert ag.expand_measured(pd.DataFrame()).empty
 
 
 def test_the_task_table_carries_the_physical_result():
@@ -3404,7 +3592,7 @@ def test_the_task_table_carries_the_physical_result():
     df = _synthetic_results()
     df["measured_json"] = '{"barrier_eV": 0.71}'
 
-    table = wb.task_table(df)
+    table = ag.task_table(df)
 
     assert "measured_barrier_eV" in table.columns
     assert table["measured_barrier_eV"].iloc[0] == 0.71
@@ -3449,12 +3637,10 @@ class _RecordingExecutor:
 
 @pytest.mark.slow
 def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """Shutting down a borrowed executor would break the next node to use it."""
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
     wired = _RecordingExecutor()
 
     node = bench_nodes.RunBenchmarkSuite(
@@ -3464,7 +3650,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3478,7 +3664,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
 
 @pytest.mark.slow
 def test_every_task_of_every_repetition_is_submitted_at_once(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     """Tasks *and* repetitions go out together, not one repetition at a time.
 
@@ -3498,9 +3684,10 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
     seen, never_met = [], []
     lock = threading.Lock()
 
-    def agent(prompt, workdir, model="sonnet", **kwargs):
+    def respond(session, prompt, n):
+        workdir = session.policy.workspace
         with lock:
-            seen.append(pathlib.Path(workdir).parent.parent.name)
+            seen.append(workdir.parent.parent.name)
         try:
             # Releases only when all `expected` agents are in flight together.
             barrier.wait()
@@ -3510,13 +3697,9 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
             # and the test would pass slowly instead of failing.
             with lock:
                 never_met.append(workdir)
-        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(good)
-        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=1, seconds=1.0)
+        return harness.Script("ok", (harness.FileOp("write", "workflow.py", good),))
 
-    monkeypatch.setattr(bench_nodes, "run_claude_code", agent)
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    harness.respond = respond
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=tasks,
@@ -3525,7 +3708,7 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
         repeats=reps,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3551,7 +3734,9 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
 
 
 @pytest.mark.slow
-def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
+def test_no_executor_wired_uses_thread_pool(
+    bench_nodes, harness, monkeypatch, tmp_path
+):
     """Without task_executor the benchmark falls back to ThreadPoolExecutor.
 
     No cluster required: the agent stub writes the expected artifact and the
@@ -3568,12 +3753,10 @@ def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
         return p
 
     monkeypatch.setattr(
-        bench_nodes, "ThreadPoolExecutor", _tracking_pool, raising=False
+        bench_nodes.suite, "ThreadPoolExecutor", _tracking_pool, raising=False
     )
 
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=["anything"],
@@ -3582,7 +3765,7 @@ def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3599,60 +3782,44 @@ def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
 
 
 @pytest.mark.slow
-def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_path):
-    """Mirror must be on shared NFS, not node-local /tmp, for Slurm jobs to read it.
+def test_the_mirror_lands_inside_workdir_not_tmp(
+    bench_nodes, harness, monkeypatch, tmp_path
+):
+    """Mirror must be on shared storage, not node-local /tmp, for Slurm jobs to read it.
 
     When task_executor is a SlurmClusterExecutor each WorkflowAgent task runs
     on a compute node whose /tmp is independent of the submit node.  A mirror
-    built there (the old default) is invisible on every compute node, producing
-    an empty NODE_INDEX and denying all file reads.
+    built there is invisible on every compute node, producing an empty
+    NODE_INDEX and denying all file reads.
     """
-    captured = {}
 
-    def _fake_mirror(allow_ref, dest=None):
-        captured["dest"] = dest
-        if dest is not None:
-            dest.mkdir(parents=True, exist_ok=True)
-            target = dest / "aiflow_nodes"
-            target.mkdir(exist_ok=True)
-            return target
-        import pathlib
-        import tempfile
+    def fake_mirror(allow_reference_workflows=False, dest=None):
+        target = pathlib.Path(dest) / "aiflow_nodes"
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "nodes.py").write_text("# a library\n")
+        return target
 
-        d = pathlib.Path(tempfile.mkdtemp()) / "aiflow_nodes"
-        d.mkdir()
-        return d
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    monkeypatch.setattr(bench_nodes, "build_node_library_mirror", _fake_mirror)
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
-
-    node = bench_nodes._BenchmarkSuiteCore(
+    bench_nodes.suite._BenchmarkSuiteCore(
         tasks=["anything"],
         arms="aiflow",
         max_repairs=0,
-        repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=30,
-        lib_dir="",  # empty → triggers the mirror build
+        lib_dir="",  # empty → the suite builds the mirror
         run_variant=False,
         save_chat=False,
         verbose=False,
-    )
-    try:
-        node.run()
-    except Exception:
-        pass  # only the mirror location matters, not the full run
+    ).run()
 
-    assert "dest" in captured, (
-        "build_node_library_mirror was not called (lib_dir override path?)"
-    )
-    dest = captured["dest"]
-    assert dest is not None, "mirror was built without a dest — will land in /tmp"
-    assert str(dest).startswith(str(tmp_path)), (
-        f"mirror dest {dest!r} is outside workdir {tmp_path!r} — "
-        "would be invisible to Slurm compute nodes"
+    (session,) = harness.sessions
+    library = session.policy.readable[0]
+    assert library.name == "aiflow_nodes"
+    assert library.is_relative_to(tmp_path.resolve()), (
+        f"mirror {library} is outside workdir {tmp_path} — "
+        "it would be invisible to Slurm compute nodes"
     )
 
 
@@ -3662,144 +3829,102 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
 
 
 def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp_path):
-    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
+    (tmp_path / "chat_generate_0.jsonl").write_text("{}\n")
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "error_attempt_0.txt").write_text("TRIGGER-ZERO")
     (tmp_path / "error_attempt_1.txt").write_text("RESULT-ONE")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     repair = text.split("── repair 1")[1]
     assert repair.index("TRIGGER-ZERO") < repair.index("RESULT-ONE")
     assert "Error that triggered this repair:" in repair
     assert "Error after this repair:" in repair
 
 
-def test_tool_line_keeps_the_tail_of_a_long_path_and_sizes_edits():
-    path = "/very/long/" + "x" * 80 + "/engine/lammps.py"
-    line = wb._tool_line("Read", {"file_path": path, "offset": 200, "limit": 50})
-    assert line.endswith("/engine/lammps.py) @200+50")
-    edit = wb._tool_line(
-        "Edit", {"file_path": "w.py", "old_string": "a\nb", "new_string": "c"}
-    )
-    assert edit == "Edit(w.py) -2/+1 lines"
-
-
-def test_short_traceback_keeps_the_header_and_the_exception():
-    # Two functions calling each other: Python 3.12 folds a run of identical
-    # frames into one "[Previous line repeated …]" line, which would leave
-    # nothing to cut.
-    def deep(n):
-        if n == 0:
-            raise ValueError("the real cause")
-        deeper(n - 1)
-
-    def deeper(n):
-        deep(n)
-
-    try:
-        deep(60)
-    except ValueError:
-        tb = wb._short_traceback(limit=800)
-        assert len(tb) <= 800
-        assert tb.startswith("Traceback (most recent call last):")
-        assert tb.rstrip().endswith("ValueError: the real cause")
-        assert "middle frames omitted" in tb
-    else:
-        pytest.fail("deep() did not raise")
-
-
 def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
-    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
+    (tmp_path / "chat_generate_0.jsonl").write_text("{}\n")
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "workflow_attempt_0.py").write_text("a = 1\n")
     (tmp_path / "workflow_attempt_1.py").write_text("a = 2\n")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     assert "-a = 1" in text and "+a = 2" in text
 
 
-def test_agent_env_hands_over_the_provider_from_the_users_settings(
-    monkeypatch, tmp_path
-):
-    """The isolated agent skips settings.json, so its provider must be handed over."""
-    (tmp_path / "settings.json").write_text(
-        json.dumps(
-            {
-                "env": {
-                    "CLAUDE_CODE_USE_FOUNDRY": "1",
-                    "ANTHROPIC_FOUNDRY_API_KEY": "fk",
-                    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-x",
-                    "SOME_UNRELATED_VAR": "nope",
-                }
-            }
-        )
-    )
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    for var in (
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "ANTHROPIC_FOUNDRY_API_KEY",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL",
-        "ANTHROPIC_API_KEY",
-    ):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr("aiflow.ai.settings.get_anthropic_api_key", lambda: None)
-
-    assert wb.agent_env() == {
-        "CLAUDE_CODE_USE_FOUNDRY": "1",
-        "ANTHROPIC_FOUNDRY_API_KEY": "fk",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-x",
-    }
-
-
-def test_a_cli_failure_without_an_api_status_keeps_its_message(monkeypatch, tmp_path):
-    """ "Not logged in" must reach agent_error, or a broken harness is blamed on the agent."""
-    _fake_claude(
-        monkeypatch,
-        payload={
-            "type": "result",
-            "is_error": True,
-            "api_error_status": None,
-            "result": "Not logged in · Please run /login",
-            "num_turns": 1,
-        },
-    )
-
-    run = wb.run_claude_code("p", workdir=tmp_path)
-
-    assert run.is_error
-    assert "Not logged in" in run.error
-
-
 def test_harness_check_marks_passed_failed_and_unreached_tiers():
-    assert wb._harness_check("complete") == (
+    assert cl._harness_check("complete") == (
         "Harness check: syntax ✓ imports ✓ run ✓ plausible ✓ save/reload ✓ → complete"
     )
-    assert wb._harness_check("executes_fail") == (
+    assert cl._harness_check("executes_fail") == (
         "Harness check: syntax ✓ imports ✓ run ✗ plausible – save/reload – → executes_fail"
     )
-    assert wb._harness_check("") == ""
+    assert cl._harness_check("") == ""
 
 
 def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
-    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
-    (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
-    outcome = {
-        "final_stage": "complete",
-        "stage_first": "executes_fail",
-        "repair_cycles": 1,
-        "repair_details_json": json.dumps(
-            [{"cycle": 1, "stage_before": "executes_fail", "stage_after": "complete"}]
-        ),
-    }
-    text = pathlib.Path(
-        wb.write_reasoning_digest(tmp_path, "t", outcome=outcome)
-    ).read_text()
+    for name, kind, stage in (
+        ("chat_generate_0.jsonl", "generate", "executes_fail"),
+        ("chat_repair_1.jsonl", "repair", "complete"),
+    ):
+        _chat_log(tmp_path / name, [{"turn": {"kind": kind, "stage": stage}}])
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     gen, repair = text.split("── repair 1")
-    assert "run ✗" in gen.split("── gen")[1]
+    assert "run ✗" in gen.split("── generate 0")[1]
     assert "→ complete" in repair
 
 
 # --------------------------------------------------------------------------- #
 #  RunSingleBenchmark + BenchConfig + BenchmarkGrid: the Slurm sweep           #
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.slow
+def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_path):
+    """``--harness`` and ``--model`` reach the session; the run directory is
+    named by the condition, which records the command line's limits."""
+
+    def fake_mirror(allow_reference_workflows=False, dest=None):
+        target = pathlib.Path(dest) / "aiflow_nodes"
+        target.mkdir(parents=True)
+        return target
+
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
+
+    code = wb._main(
+        [
+            "--run",
+            "--harness",
+            "fake",
+            "--model",
+            "openai:gpt-5",
+            "--tier",
+            "generic",
+            "--limit",
+            "1",
+            "--max-repairs",
+            "0",
+            "--budget-usd",
+            "0.5",
+            "--agent-timeout",
+            "90",
+            "--no-variant",
+            "--no-chat",
+            "--workdir",
+            str(tmp_path),
+        ]
+    )
+
+    assert code == 0
+    (session,) = harness.sessions
+    assert session.settings.model == "openai:gpt-5"
+    assert (session.settings.budget_usd, session.settings.timeout_s) == (0.5, 90)
+    (root,) = [p for p in tmp_path.iterdir() if p.name != "mirrors"]
+    condition = RunCondition.from_manifest(
+        json.loads((root / cn.MANIFEST_NAME).read_text())
+    )
+    assert condition.tag() == root.name
+    assert (condition.harness, condition.model) == ("fake", "openai:gpt-5")
+    assert (condition.budget_usd, condition.agent_timeout_s) == (0.5, 90)
+    assert (root / "rep_001" / "results.csv").is_file()
 
 
 def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
@@ -3817,7 +3942,7 @@ def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
     assert len(cells) == 3 * 2 * 2 * 2
     assert len({tuple(c.values()) for c in cells}) == len(cells)
     assert {c["task_index"] for c in cells} == {0, 1, 3}
-    assert {c["model_other"] for c in cells} == {"sonnet", "opus"}
+    assert {c["model"] for c in cells} == {"sonnet", "opus"}
     assert {c["arm"] for c in cells} == {"aiflow", "scratch"}
     assert {c["rep"] for c in cells} == {1, 2}
     assert all(c["tier"] == "generic" for c in cells)
@@ -3826,7 +3951,7 @@ def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
 def test_benchmark_grid_without_indices_takes_the_whole_tier(bench_nodes):
     grid = bench_nodes.BenchmarkGrid(tier="generic")
     grid.run()
-    n = len(wb.get_tasks(tier="generic", limit=0))
+    n = len(ts.get_tasks(tier="generic", limit=0))
     assert [c["task_index"] for c in grid.outputs.cells.value] == list(range(n))
 
 
@@ -3850,11 +3975,9 @@ def _quiet_config(bench_nodes, **overrides):
 
 @pytest.mark.slow
 def test_run_single_benchmark_takes_its_settings_from_bench_config(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
     config = _quiet_config(bench_nodes, max_repairs=2)
     lib = tmp_path / "lib"
     lib.mkdir()
@@ -3870,31 +3993,30 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
     out = node.outputs.result.value
 
     assert out.final_stage == "complete"
-    tag = wb.run_config_tag(
+    tag = build_condition(
+        harness="claude",
         model="sonnet",
-        effort="",
+        effort=None,
+        lib_dir=lib,
         max_repairs=2,
         exec_timeout_s=60,
         agent_timeout_s=config.agent_timeout_s,
-        max_budget_usd=config.max_budget_usd,
+        budget_usd=config.max_budget_usd,
         run_variant=False,
         run_optimize=False,
-        allow_reference_workflows=False,
-    )
-    rep_dir = tmp_path / "runs" / tag / "rep_003"
-    manifest = json.loads((rep_dir / "freeze_manifest.json").read_text())
-    assert manifest["max_repairs"] == 2
-    # The atomic write leaves no temporary siblings behind.
-    assert not [p for p in rep_dir.rglob("*.tmp")]
+    ).tag()
+    assert out.run_tag == tag
+    task_dir = pathlib.Path(out.task_dir)
+    assert task_dir.parent.parent == tmp_path / "runs" / tag / "rep_003"
+    recorded = json.loads((task_dir / cn.MANIFEST_NAME).read_text())
+    assert RunCondition.from_manifest(recorded).max_repairs == 2
 
 
 @pytest.mark.slow
 def test_run_single_benchmark_without_config_uses_the_defaults(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
     lib = tmp_path / "lib"
     lib.mkdir()
     node = bench_nodes.RunSingleBenchmark(
@@ -3913,7 +4035,6 @@ def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tm
         seen["lib_dir"] = self.inputs.lib_dir.value
         raise RuntimeError("stop here")
 
-    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
     monkeypatch.setattr(bench_nodes.WorkflowAgent, "run", fake_agent_run, raising=False)
     node = bench_nodes.RunSingleBenchmark(
         task="anything",
@@ -3923,7 +4044,7 @@ def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tm
     )
     with pytest.raises(Exception, match="stop here"):
         node.run()
-    assert seen["lib_dir"] == str(wb.NODE_LIBRARY_ROOT)
+    assert seen["lib_dir"] == str(ars.NODE_LIBRARY_ROOT)
 
 
 def test_a_configured_cell_survives_pickling(bench_nodes):
@@ -3952,7 +4073,7 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
         captured["dest"] = dest
         return pathlib.Path(dest or "/tmp") / "aiflow_nodes"
 
-    monkeypatch.setattr(bench_nodes, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(bench_nodes.setup, "build_node_library_mirror", fake_mirror)
     mirror = bench_nodes.NodeLibraryMirror(dest="rel/runs")
     mirror.run()
     assert captured["dest"] == tmp_path / "rel" / "runs"
@@ -3963,15 +4084,13 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
 @pytest.mark.slow
 @needs_library
 def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
-    bench_nodes, monkeypatch, tmp_path
+    bench_nodes, harness, monkeypatch, tmp_path
 ):
     from concurrent.futures import ThreadPoolExecutor
 
     from aiflow_evals.sweeps import IterToDataFrame
 
-    _scripted_agent(
-        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
-    )
+    _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
     lib = tmp_path / "lib"
     lib.mkdir()
     grid = bench_nodes.BenchmarkGrid(
@@ -3997,7 +4116,7 @@ def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
     df = sweep.outputs.df.value
 
     assert len(df) == 4
-    assert {"tier", "task_index", "model_other", "arm", "rep"} <= set(df.columns)
+    assert {"tier", "task_index", "model", "arm", "rep"} <= set(df.columns)
     assert "error" not in df.columns or not df["error"].astype(bool).any()
     assert sorted(df["model"]) == ["opus", "opus", "sonnet", "sonnet"]
     # Two model configurations → two run directories, two repetitions in each.
@@ -4028,14 +4147,14 @@ def test_summary_splits_a_multi_model_frame_by_model():
             "repair_cycles": [0, 3, 1, 0],
         }
     )
-    stats = wb.summarize(df, max_repairs=3)
+    stats = ag.summarize(df, max_repairs=3)
     groups = set(stats["group"])
     assert {"model=opus", "model=sonnet"} <= groups
     assert "model=opus/arm=scratch" in groups
     row = stats[stats["group"] == "model=sonnet"].iloc[0]
     assert row["executes_final_pct"] == 50.0
 
-    text = wb.format_summary(stats, df)
+    text = ag.format_summary(stats, df)
     assert "Per model:" in text
     per_tier = text.split("Per tier:")[1]
     assert "model=" not in per_tier
@@ -4051,7 +4170,7 @@ def test_single_model_frames_get_no_model_groups():
             "executes_ok": [True],
         }
     )
-    assert not any(str(g).startswith("model=") for g in wb.summarize(df)["group"])
+    assert not any(str(g).startswith("model=") for g in ag.summarize(df)["group"])
 
 
 def test_a_wired_input_label_hides_nothing(bench_nodes):

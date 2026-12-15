@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from aiflow.ai.host import find_workflow_file
 from aiflow.core.graph import Graph
 from aiflow.core.node import get_node_from_path
 
@@ -35,8 +36,6 @@ class WorkflowHost:
         The graph to edit; a new empty one when omitted.
     workflow_dir:
         Where workflows are saved and loaded.
-    nodes_path:
-        The node library's location.
     emit:
         ``emit(role, text, **meta)``, called for each message of the
         conversation.
@@ -50,12 +49,10 @@ class WorkflowHost:
         graph: Graph | None = None,
         *,
         workflow_dir: str | os.PathLike = ".",
-        nodes_path: str | None = None,
         emit: Callable[..., None] | None = None,
         request_confirmation: Callable[..., None] | None = None,
     ):
         self._graph = graph if graph is not None else Graph()
-        self.nodes_path = nodes_path
         self._workflow_dirs = [Path(workflow_dir)]
         self._emit = emit
         self._request_confirmation = request_confirmation
@@ -143,14 +140,12 @@ class WorkflowHost:
         return path
 
     def load(self, name: str) -> None:
-        for directory in self._workflow_dirs:
-            for filename in (name, f"{name}.py", f"{name}.json"):
-                path = directory / filename
-                if path.is_file():
-                    self._load_file(path)
-                    return
-        searched = ", ".join(str(d) for d in self._workflow_dirs)
-        self.log("warning", f"No workflow {name!r} found in: {searched}")
+        path = find_workflow_file(name, self._workflow_dirs)
+        if path is None:
+            searched = ", ".join(str(d) for d in self._workflow_dirs)
+            self.log("warning", f"No workflow {name!r} found in: {searched}")
+            return
+        self._load_file(path)
 
     def _load_file(self, path: Path) -> None:
         try:

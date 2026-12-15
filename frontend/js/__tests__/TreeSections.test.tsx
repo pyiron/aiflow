@@ -13,9 +13,14 @@ import { TreeNode } from "../types";
  * actions at all — there was no way to create a top-level folder — while every
  * extra workflow root, named after its own directory, was offered "Add Python
  * module" and a 📁 that sent `createNodeDirectory`, which the backend refuses
- * outside `nodes_path` and which would have written an `__init__.py` into a
+ * outside the custom nodes package and which would have written an `__init__.py` into a
  * folder that is not a package.  Python now marks each section root and the
  * marker is inherited downwards.
+ *
+ * The Nodes section lists node libraries (see `_nodes_section`).  Only the
+ * custom_nodes package is the user's to change: Python marks its entries
+ * `writable`, and an installed library's entries offer nothing but viewing a
+ * module's source.
  */
 
 const tree: TreeNode[] = [
@@ -39,11 +44,37 @@ const tree: TreeNode[] = [
   },
   {
     name: "Nodes",
-    path: "/nodes",
+    path: "nodes::libraries",
     type: "directory",
     section: "nodes",
+    writable: false,
     children: [
-      { name: "calphad", path: "/nodes/calphad", type: "directory", children: [] },
+      {
+        name: "my_custom",
+        path: "/custom/my_custom",
+        type: "directory",
+        library: "my_custom",
+        writable: true,
+        children: [
+          { name: "calphad", path: "/custom/my_custom/calphad", type: "directory",
+            writable: true, children: [] },
+          { name: "fits.py", path: "/custom/my_custom/fits.py", type: "file",
+            extension: ".py", module: "my_custom.fits", writable: true },
+        ],
+      },
+      {
+        name: "lab_nodes",
+        path: "/site/lab_nodes",
+        type: "directory",
+        library: "lab_nodes",
+        writable: false,
+        children: [
+          { name: "structure", path: "/site/lab_nodes/structure", type: "directory",
+            writable: false, children: [] },
+          { name: "build.py", path: "/site/lab_nodes/build.py", type: "file",
+            extension: ".py", module: "lab_nodes.build", writable: false },
+        ],
+      },
     ],
   },
   {
@@ -90,6 +121,8 @@ describe("folder actions per section", () => {
     renderTree();
     expand("Workflows");
     expand("Nodes");
+    expand("my_custom");
+    expand("lab_nodes");
   });
 
   it("offers the Workflows root a way to create a folder", () => {
@@ -109,18 +142,42 @@ describe("folder actions per section", () => {
     expect(actions).not.toContain("Add Python module (.py)");
   });
 
-  it("still offers a Python module in a node folder", () => {
-    expect(actionsOn("Nodes")).toContain("Add Python module (.py)");
-    expect(actionsOn("calphad")).toContain("Add Python module (.py)");
+  it("offers a Python module and a folder in the custom package", () => {
+    for (const name of ["my_custom", "calphad"]) {
+      expect(actionsOn(name)).toEqual(
+        expect.arrayContaining(["Add subdirectory", "Add Python module (.py)"]),
+      );
+    }
   });
 
-  it("offers rename and delete in both sections", () => {
-    expect(actionsOn("project_a")).toEqual(
-      expect.arrayContaining(["Rename", "Delete"]),
+  it("offers rename and delete in a workflow folder and the custom package", () => {
+    for (const name of ["project_a", "calphad", "fits.py"]) {
+      expect(actionsOn(name)).toEqual(
+        expect.arrayContaining(["Rename", "Delete"]),
+      );
+    }
+  });
+
+  it("edits a custom module and adds nodes to it", () => {
+    expect(actionsOn("fits.py")).toEqual(
+      expect.arrayContaining([
+        "Add new node function to this module",
+        "Edit entire module",
+      ]),
     );
-    expect(actionsOn("calphad")).toEqual(
-      expect.arrayContaining(["Rename", "Delete"]),
-    );
+  });
+
+  it("does not rename or delete a library itself", () => {
+    const actions = actionsOn("my_custom");
+    expect(actions).not.toContain("Rename");
+    expect(actions).not.toContain("Delete");
+  });
+
+  it("offers no file action on an installed library, only viewing a module", () => {
+    for (const name of ["Nodes", "lab_nodes", "structure"]) {
+      expect(actionsOn(name)).toEqual([]);
+    }
+    expect(actionsOn("build.py")).toEqual(["View module source (read-only)"]);
   });
 
   it("offers nothing on remote catalog results", () => {
@@ -152,6 +209,7 @@ describe("the command 📁 sends", () => {
   it("creates a node directory in the nodes section", () => {
     const sendCommand = renderTree();
     expand("Nodes");
+    expand("my_custom");
 
     fireEvent.mouseEnter(row("calphad"));
     fireEvent.click(screen.getByTitle("Add subdirectory"));
@@ -165,7 +223,7 @@ describe("the command 📁 sends", () => {
     // The node backend scaffolds an __init__.py — right here, wrong above.
     expect(sendCommand).toHaveBeenCalledWith(
       "createNodeDirectory",
-      JSON.stringify({ parent_path: "/nodes/calphad", name: "thermo" }),
+      JSON.stringify({ parent_path: "/custom/my_custom/calphad", name: "thermo" }),
     );
   });
 });

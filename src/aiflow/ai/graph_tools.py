@@ -1,10 +1,9 @@
 """Tools the workflow assistant can call to act on a live graph.
 
-One registry, two consumers: the OpenAI backend turns :data:`TOOL_SPECS` into
-``tools=[...]`` for a chat-completions call, and the Claude Code backend exposes
-the same list over MCP (see :mod:`aiflow.ai.mcp_graph_server`).  Both therefore
-see an identical tool surface, and every tool is a thin wrapper over code the
-GUI already runs when the user clicks the corresponding button.
+One registry, :data:`TOOL_SPECS`, which every harness offers its agent in its
+own way (see :meth:`aiflow.ai.harness.Harness.open`), so every harness sees an
+identical tool surface.  Every tool is a thin wrapper over code the GUI already
+runs when the user clicks the corresponding button.
 
 Every handler is a *string in, string out* function.  Models read the result
 text, so errors are returned as readable messages rather than raised — an
@@ -27,12 +26,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from aiflow.ai.host import AssistantHost
-from aiflow.ai.node_library import NodeLibrary, resolve_library
+from aiflow.ai.node_index import node_line, write_node_index
+from aiflow.discovery import NodeDiscovery, NodeEntry, get_discovery
+
+#: How ``create_node_in_library`` starts a module it creates.
+_NEW_MODULE_HEADER = "from aiflow.core import as_function_node\n\n\n"
 
 #: What the library tools answer when no node library is configured.
 _NO_LIBRARY = (
-    "Error: no node library is configured, so there is nothing to search or "
-    "extend. Define the nodes the workflow needs in the workflow module itself."
+    "Error: no node library is configured, so there is nothing to search. "
+    "Define the nodes the workflow needs in the workflow module itself."
 )
 
 # --------------------------------------------------------------------------- #
@@ -100,14 +103,16 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "search_node_library",
-        "Search the configured node library for available node types. Returns "
-        "matching entries as 'module.NodeName(inputs) -> outputs'. Always search "
-        "before assuming a node exists.",
+        "Search the node libraries (and any configured sim-atlas servers) for "
+        "available node types. Returns matching entries as "
+        "'package.module.NodeName(input: type, ...) -> outputs', best first; a "
+        "node that is not installed is marked so. Always search before assuming "
+        "a node exists.",
         _schema(
             {
                 "query": {
                     **_STR,
-                    "description": "Case-insensitive substring, e.g. 'bulk' or 'emt'",
+                    "description": "Search words, e.g. 'bulk' or 'emt'",
                 },
             }
         ),
@@ -250,12 +255,13 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "create_node_in_library",
-        "Write a new @as_function_node permanently to the configured node library. "
+        "Write a new @as_function_node permanently to the user's custom_nodes "
+        "package, appending it to the given module. "
         "The code must be a complete Python function decorated with "
         "@as_function_node, with ALL imports inside the function body "
         "(never at module scope). "
-        "module is a dot-separated path relative to the library package "
-        "(e.g. 'math_utils' or 'atomistic.structure.custom'). "
+        "module is a dot-separated path relative to the custom_nodes package "
+        "(e.g. 'math_utils' or 'structure.custom'). "
         "After writing, NODE_INDEX.md is refreshed so the node appears in "
         "search_node_library immediately.",
         _schema(
@@ -295,21 +301,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "validate_workflow",
     }
 )
-
-
-def openai_tool_schema() -> list[dict[str, Any]]:
-    """:data:`TOOL_SPECS` in the shape the chat-completions ``tools`` field wants."""
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": spec.name,
-                "description": spec.description,
-                "parameters": spec.parameters,
-            },
-        }
-        for spec in TOOL_SPECS
-    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -361,7 +352,7 @@ class GraphToolContext:
         auto_apply_code: bool = False,
         session_dir: Path | None = None,
         verify: str = "executes",
-        library: NodeLibrary | None = None,
+        discovery: NodeDiscovery | None = None,
     ):
         """
         Parameters
@@ -388,23 +379,17 @@ class GraphToolContext:
             How deep ``validate_workflow`` checks when the model does not say —
             the user's Verify setting, so a model checking its own work runs it
             exactly when the user asked for it to be run.
-        library :
-            The node library ``search_node_library`` and
-            ``create_node_in_library`` work on.  Resolved from the host's
-            ``nodes_path`` (or an installed plugin) when not given.
+        discovery :
+            Where the library tools find nodes and write new ones; the
+            process's :func:`~aiflow.discovery.get_discovery` when not given.
         """
         self.host = host
-        self._library = library
+        self._discovery = discovery
         self._confirm = confirm
         self.auto_approve = auto_approve
         self.auto_apply_code = auto_apply_code
         self.session_dir = Path(session_dir) if session_dir is not None else None
         self.verify = verify
-        #: Source the model put on the canvas through ``apply_workflow_code``,
-        #: cleared by whoever picks it up.  That tool is a second delivery route
-        #: that goes round the generate → validate → repair loop, so the loop
-        #: reads this to pull the code back into the ladder.
-        self.applied_code = ""
         #: Whether any tool call has already changed the canvas this run.
         self.canvas_written = False
         self.pending: dict[str, PendingConfirmation] = {}
@@ -416,11 +401,9 @@ class GraphToolContext:
     # -- helpers ----------------------------------------------------------- #
 
     @property
-    def library(self) -> NodeLibrary | None:
-        """The node library the library tools act on, or ``None``."""
-        if self._library is not None:
-            return self._library
-        return resolve_library(self.host.nodes_path)
+    def discovery(self) -> NodeDiscovery:
+        """Where the library tools find nodes and write new ones."""
+        return self._discovery if self._discovery is not None else get_discovery()
 
     @property
     def graph(self):
@@ -657,6 +640,20 @@ class GraphToolContext:
             from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             return graph_to_workflow_code(node.subgraph, workflow_name=label)
+        entry = NodeEntry(
+            name=label,
+            import_path=node.module_path,
+            kind="function",
+            library="",
+            installed=True,
+        )
+        try:
+            source = self.discovery.source(entry)
+        except Exception:
+            source = ""
+        if source:
+            return source
+        # A node of no library: defined in the workflow, or restored from source.
         for target in (getattr(node, "node_function", None), type(node)):
             if target is None:
                 continue
@@ -667,38 +664,27 @@ class GraphToolContext:
         return f"Error: the source of {label!r} is not available."
 
     def _tool_search_node_library(self, query: str) -> str:
-        needle = query.lower().strip()
-        if not needle:
+        query = query.strip()
+        if not query:
             return "Error: give a non-empty search query."
-        library = self.library
-        if library is None:
+        discovery = self.discovery
+        if not discovery.libraries() and not discovery.config.servers:
             return _NO_LIBRARY
         try:
-            index = library.index()
+            hits = discovery.search(query, limit=40)
         except Exception as exc:
-            return f"Error: the node index could not be built ({exc})."
-
-        # The index is markdown: `## module` headings, one `- \`Node(...)\`` per
-        # node.  Match against "module + entry" so a query can name either.
-        hits: list[str] = []
-        module = ""
-        for line in index.splitlines():
-            if line.startswith("## "):
-                module = line[3:].strip()
-            elif line.startswith("- "):
-                entry = f"{module}.{line[2:].strip()}"
-                if needle in entry.lower():
-                    hits.append(entry)
+            return f"Error: the node search failed ({exc})."
         if not hits:
             return (
-                f"No node matches {query!r}. The index is complete, so a node "
-                "with that name does not exist — try a broader term."
+                f"No node matches {query!r}. Try other words, or look through "
+                "NODE_INDEX.md, which lists every installed node."
             )
-        head = hits[:40]
-        text = "\n".join(head)
-        if len(hits) > len(head):
-            text += f"\n… and {len(hits) - len(head)} more; narrow the query."
-        return text
+        return "\n".join(
+            node_line(entry, entry.import_path)
+            + ("" if entry.installed else f" [not installed; from {entry.library}]")
+            + (f" install: `{entry.install_hint}`" if entry.install_hint else "")
+            for entry in hits
+        )
 
     def _tool_list_saved_workflows(self) -> str:
         names: list[str] = []
@@ -732,6 +718,19 @@ class GraphToolContext:
         added = set(self.graph.nodes) - before
         self._refresh()
         if not added:
+            remote = self._remote_entry(node_path)
+            if remote is not None:
+                # The assistant cannot consent to running a server's source.
+                return (
+                    f"Error: {node_path!r} is a node of {remote.library} that is "
+                    "not installed, so it cannot be added. "
+                    + (
+                        f"The user can install it (`{remote.install_hint}`) or "
+                        if remote.install_hint
+                        else "The user can "
+                    )
+                    + 'use it locally from the sidebar\'s search ("Use locally").'
+                )
             return (
                 f"Error: {node_path!r} could not be added — check the import "
                 "path with search_node_library."
@@ -743,6 +742,20 @@ class GraphToolContext:
             f"Added '{actual}' with inputs "
             f"({', '.join(node.inputs.ports)}) and outputs "
             f"({', '.join(node.outputs.ports)})."
+        )
+
+    def _remote_entry(self, import_path: str) -> NodeEntry | None:
+        """The servers' node *import_path* if it is not installed, else
+        ``None``."""
+        if not self.discovery.config.servers:
+            return None
+        try:
+            entries = self.discovery.search(import_path, mode="contains", limit=25)
+        except Exception:
+            return None
+        return next(
+            (e for e in entries if e.import_path == import_path and not e.installed),
+            None,
         )
 
     def _tool_add_edge(
@@ -830,10 +843,8 @@ class GraphToolContext:
                 "Log panel; the canvas is unchanged."
             )
         # This tool is the assistant's other way of delivering a workflow, and
-        # on its own it reaches the canvas without ever being run.  Recording
-        # the source — and mirroring it to the file the loop and the repair
-        # prompt both name — puts it back on the ladder.
-        self.applied_code = code
+        # on its own it reaches the canvas without ever being run.  Mirroring
+        # the source to the file the loop judges puts it back on the ladder.
         self.canvas_written = True
         self._write_artifact(code)
         return (
@@ -857,12 +868,6 @@ class GraphToolContext:
         return f"Ran '{label}'. Outputs: {_render_outputs(outputs)}"
 
     def _tool_create_node_in_library(self, module: str, code: str) -> str:
-        library = self.library
-        if library is None:
-            return _NO_LIBRARY
-        if not library.writable:
-            return f"Error: the node library {library.name!r} is read-only."
-
         # Validate syntax before touching the filesystem.
         try:
             compile(code, "<node>", "exec")
@@ -873,37 +878,59 @@ class GraphToolContext:
                 "Error: the code does not contain @as_function_node. "
                 "Only @as_function_node decorated functions can be added."
             )
-
-        # Resolve the target file path.
-        rel = module.strip().replace(".", "/")
-        if not rel:
-            return "Error: module must be a non-empty dot-separated path."
-        target = library.root / f"{rel}.py"
-        if target.suffix != ".py":
-            target = target.with_suffix(".py")
-
-        # Safety: do not escape the library root.
+        module = module.strip()
+        discovery = self.discovery
+        # The new node is appended to the module's nodes, if it has any; a new
+        # module imports the decorator first.
+        custom = next((lib for lib in discovery.libraries() if lib.writable), None)
+        previous = None
+        # The module, or the outermost package, the write creates.
+        created = module
+        if custom is not None and f"{custom.name}.{module}" in discovery.modules(
+            custom.name
+        ):
+            path = custom.root.joinpath(*module.split(".")).with_suffix(".py")
+            previous = path.read_text(encoding="utf-8")
+        elif custom is not None:
+            parts = module.split(".")
+            created = next(
+                (
+                    ".".join(parts[:i])
+                    for i in range(1, len(parts))
+                    if not custom.root.joinpath(*parts[:i]).exists()
+                ),
+                module,
+            )
+        before = (
+            _NEW_MODULE_HEADER if previous is None else previous.rstrip() + "\n\n\n"
+        )
         try:
-            target.resolve().relative_to(library.root.resolve())
-        except ValueError:
-            return f"Error: module path {module!r} escapes the node library root."
-
-        target.parent.mkdir(parents=True, exist_ok=True)
-        separator = "\n\n" if target.is_file() else ""
-        with target.open("a", encoding="utf-8") as fh:
-            fh.write(separator + code.strip() + "\n")
+            written = discovery.write_module(module, before + code.strip() + "\n")
+        except (PermissionError, ValueError) as exc:
+            return f"Error: {exc}"
+        broken = [e.error for e in discovery.nodes(written) if e.kind == "error"]
+        if broken:
+            # Put the module back as it was, so its other nodes keep working.
+            if previous is None:
+                discovery.remove_module(created)
+            else:
+                discovery.write_module(module, previous)
+            return (
+                f"Error: the node was not added; with it, module {written} "
+                f"cannot be imported: {broken[0]}"
+            )
 
         # Refresh NODE_INDEX.md so the model can discover the new node immediately.
         if self.session_dir is not None:
             try:
-                library.write_index(self.session_dir)
+                write_node_index(discovery, self.session_dir)
             except Exception as exc:
                 return (
-                    f"Node written to {target}, but NODE_INDEX.md could not be "
-                    f"refreshed ({exc}). Use search_node_library to verify."
+                    f"Node written to module {written}, but NODE_INDEX.md could "
+                    f"not be refreshed ({exc}). Use search_node_library to verify."
                 )
         return (
-            f"Node written to {target}. "
+            f"Node written to module {written}; import it from there. "
             "NODE_INDEX.md refreshed — use search_node_library to confirm."
         )
 
@@ -912,7 +939,14 @@ class GraphToolContext:
         return f"Saved as '{Path(name).stem}'."
 
     def _tool_load_workflow(self, name: str) -> str:
+        before = self.host.graph
         self.host.load(name)
+        if self.host.graph is before:  # a load that happens replaces the graph
+            return (
+                f"Error: no workflow {name!r} could be loaded; the canvas is "
+                "unchanged. list_saved_workflows gives the names, and the log "
+                "says why a file failed."
+            )
         return (
             f"Loaded '{name}': {len(self.graph.nodes)} nodes, "
             f"{len(self.graph.edges)} connections."

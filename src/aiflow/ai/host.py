@@ -17,6 +17,23 @@ from typing import Protocol, runtime_checkable
 from aiflow.core.graph import Graph
 
 
+def find_workflow_file(name: str, directories: Sequence[Path]) -> Path | None:
+    """The workflow file *name* (with or without ``.py``/``.json``) names in
+    *directories*, or ``None``.
+
+    *name* comes from the model, so a file counts only if it resolves to
+    somewhere inside one of the directories: ``../x.py`` and an absolute path
+    elsewhere are not found.
+    """
+    roots = [d.resolve() for d in directories]
+    for directory in directories:
+        for filename in (name, f"{name}.py", f"{name}.json"):
+            path = directory / filename
+            if path.is_file() and any(path.resolve().is_relative_to(r) for r in roots):
+                return path
+    return None
+
+
 @runtime_checkable
 class AssistantHost(Protocol):
     """The graph the assistant edits, and where it saves, loads and reports.
@@ -40,11 +57,6 @@ class AssistantHost(Protocol):
     @property
     def is_running(self) -> bool:
         """Whether a graph run is in progress on this host."""
-        ...
-
-    @property
-    def nodes_path(self) -> str | None:
-        """The node library's location, as ``resolve_library`` takes it."""
         ...
 
     @property
@@ -86,8 +98,9 @@ class AssistantHost(Protocol):
 
     def load(self, name: str) -> None:
         """Replace :attr:`graph` with the workflow *name* in :attr:`workflow_dirs`
-        (with or without its ``.py``/``.json`` suffix).  A workflow that cannot
-        be loaded leaves the graph unchanged."""
+        (with or without its ``.py``/``.json`` suffix), see
+        :func:`find_workflow_file`.  A workflow that cannot be loaded leaves the
+        graph unchanged."""
         ...
 
     def roundtrip_workflow(self, path: Path) -> str:

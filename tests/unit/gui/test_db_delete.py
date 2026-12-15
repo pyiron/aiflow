@@ -57,7 +57,6 @@ def _row(name, *, deps=(), user=OWNER, status=None, output_path=None):
 def _widget(tmp_path, rows):
     widget = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         flow_widget=ReactFlowWidget(),
     )
     db = FakeDB(rows, tmp_path)

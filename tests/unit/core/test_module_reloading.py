@@ -2,11 +2,19 @@
 Unit tests for module reloading functionality.
 """
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+import aiflow
 from aiflow.core import Graph, get_node_from_path
+from aiflow.core.workflow_to_graph import (
+    workflow_code_to_graph,
+    workflow_code_to_graph_and_run,
+)
 
 # Create a temporary test module
 TEST_MODULE_CODE = """
@@ -59,12 +67,10 @@ class TestGraphForceModuleReload:
         graph = Graph("test", force_module_reload=False)
         assert graph.force_module_reload is False
 
-    def test_serialization_preserves_setting(self):
-        """Test that force_module_reload is preserved during serialization."""
+    def test_a_document_does_not_carry_the_setting(self):
+        """It belongs to the session that loads the workflow, not to the workflow."""
         graph = Graph("test", force_module_reload=True)
-        new_graph = Graph.from_dict(graph.to_dict())
-
-        assert new_graph.force_module_reload is True
+        assert Graph.from_dict(graph.to_dict()).force_module_reload is None
 
 
 class TestGetNodeFromPathReload:
@@ -201,6 +207,219 @@ class TestEdgeCases:
         # Second import - still should work
         node2 = get_node_from_path("test_reload_node.TestNode", graph=graph)
         assert node2 is not None
+
+
+@pytest.fixture
+def node_package(tmp_path, monkeypatch):
+    """A package that re-exports a node of one of its modules, and a group of
+    that node; calling the fixture rewrites the node to return *result*."""
+    package = tmp_path / "reload_package"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from reload_package.nodes import Answer\n"
+        "from reload_package.a_group import Grouped\n"
+    )
+    # Sorts before the module it depends on.
+    (package / "a_group.py").write_text(
+        "from aiflow.core import Workflow, group_node\n"
+        "from reload_package.nodes import Answer\n"
+        '@group_node("answer")\n'
+        "def Grouped():\n"
+        "    wf = Workflow('inner')\n"
+        "    wf.n = Answer()\n"
+        "    return wf.n\n"
+    )
+    (package / "only_group.py").write_text(
+        "from reload_package.a_group import Grouped\n"
+    )
+
+    def write(result):
+        (package / "nodes.py").write_text(
+            "from aiflow.core import as_function_node\n"
+            '@as_function_node("answer")\n'
+            f"def Answer(): return {result!r}\n"
+        )
+
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.delenv("PYIRONFLOW_RELOAD_MODULES", raising=False)
+    yield write
+    for name in [n for n in sys.modules if n.startswith("reload_package")]:
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize(
+    "imports, node",
+    [
+        ("from reload_package.nodes import Answer", "Answer"),
+        ("from reload_package import Answer", "Answer"),
+        ("from reload_package import nodes", "nodes.Answer"),
+        ("import reload_package.nodes as nodes", "nodes.Answer"),
+        ("from reload_package import Grouped", "Grouped"),
+        ("from reload_package.only_group import Grouped", "Grouped"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flag, env, reloaded",
+    [
+        (True, "false", True),
+        (False, "true", False),
+        (None, "true", True),
+        (None, "false", False),
+    ],
+)
+def test_loading_code_reloads_the_node_modules_it_imports(
+    node_package, monkeypatch, imports, node, flag, env, reloaded
+):
+    """Whichever way the code imports them, by the argument or, without one, by
+    the environment; the graph carries the argument."""
+    monkeypatch.setenv("PYIRONFLOW_RELOAD_MODULES", env)
+    code = f"{imports}\nfrom aiflow.core import Workflow\nwf = Workflow('w')\nwf.n = {node}()"
+    node_package("old")
+    workflow_code_to_graph(code, force_module_reload=False)
+    node_package("newer")
+
+    graph = workflow_code_to_graph(code, force_module_reload=flag)
+
+    assert graph.run()["n"]["answer"] == ("newer" if reloaded else "old")
+    assert graph.force_module_reload is flag
+
+
+def test_loading_and_running_code_applies_force_module_reload(node_package):
+    """The GUI's run action loads with the session's setting."""
+    code = "from reload_package import Answer\nfrom aiflow.core import Workflow\nwf = Workflow('w')\nwf.n = Answer()"
+    node_package("old")
+    workflow_code_to_graph(code, force_module_reload=False)
+    node_package("newer")
+
+    graph, result, _ = workflow_code_to_graph_and_run(code, force_module_reload=True)
+
+    assert result["n"]["answer"] == "newer"
+    assert graph.force_module_reload is True
+
+
+_LIBRARIES_CASE = """
+import sys
+
+import numpy
+from aiflow.core.stdlib.utilities import ListOf
+from aiflow.core.workflow_to_graph import workflow_code_to_graph
+
+def library_objects():
+    return {
+        (name, key): id(value)
+        for name, module in list(sys.modules.items())
+        if name.partition(".")[0] in ("aiflow", "numpy")
+        for key, value in list(vars(module).items())
+        if isinstance(value, type)
+    }
+
+before = library_objects()
+workflow_code_to_graph(
+    "import numpy\\n"
+    "from aiflow.core import Workflow\\n"
+    "from aiflow.core.node import as_function_node\\n"
+    "from aiflow.core.stdlib.utilities import ListOf\\n"
+    "wf = Workflow('w')\\n",
+    force_module_reload=True,
+)
+after = library_objects()
+replaced = [key for key in before if after.get(key) != before[key]]
+assert not replaced, replaced
+"""
+
+
+@pytest.mark.slow
+def test_loading_code_never_reloads_aiflow_or_other_libraries():
+    """A reloaded engine would not recognise the classes already in use.  In a
+    child process, which a reload can't leave with stale classes."""
+    child = subprocess.run(
+        [sys.executable, "-c", _LIBRARIES_CASE],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(aiflow.__file__).parents[1])},
+    )
+    assert child.returncode == 0, child.stderr
+
+
+def test_a_file_path_is_no_node_path(tmp_path, caplog):
+    """Like any path that cannot be imported, it gives ``None`` and logs why."""
+    path = tmp_path / "node.py"
+    path.write_text("x = 1\n")
+
+    assert get_node_from_path(str(path)) is None
+    assert str(path) in caplog.text
+
+
+# Each case runs in a child process: a reload replaces classes in place, which
+# would leave stale ones behind for every later test.
+_RELOAD_CASE = """
+import sys
+from pathlib import Path
+
+from aiflow.core import Graph, get_node_from_path
+
+module_dir, loader, flag, code = sys.argv[1:]
+flag = {"True": True, "False": False, "None": None}[flag]
+sys.path.insert(0, module_dir)
+graph = Graph("g", force_module_reload=flag is not True)
+node = get_node_from_path("test_reload_node.TestNode", graph=graph)
+node.label = "node"
+node.inputs.x.value = 1
+graph.add_node(node)
+inner = get_node_from_path("test_reload_inner.TestNode", graph=graph)
+inner.label = "inner"
+inner.inputs.x.value = 1
+graph.add_node(inner)
+graph.group_nodes(["inner"], group_name="group")
+saved = Path(module_dir).parent / ("graph.json" if loader == "load" else "graph.py")
+graph.save(str(saved)) if loader == "load" else graph.save_as_code(saved)
+for module in ("test_reload_node.py", "test_reload_inner.py"):
+    (Path(module_dir) / module).write_text(code)
+loaded = getattr(Graph, loader)(saved, force_module_reload=flag)
+results = loaded.run()
+print(results["node"]["result"], results["group"]["result"])
+if loader == "load":
+    assert loaded.force_module_reload is flag
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "loader, flag",
+    [
+        ("load", True),
+        ("load", False),
+        ("load", None),
+        ("load_from_code", True),
+        ("load_from_code", False),
+        ("load_from_code", None),
+    ],
+)
+def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_path):
+    """Loading with ``force_module_reload=True`` picks up a node module changed
+    on disk since it was imported; ``False`` and ``None`` (the default) keep the
+    imported one, also inside a group.  The saved graph's own setting, the
+    opposite, has no say."""
+    module_dir = tmp_path / "test_modules"
+    module_dir.mkdir()
+    for module in ("test_reload_node.py", "test_reload_inner.py"):
+        (module_dir / module).write_text(TEST_MODULE_CODE)
+    changed = TEST_MODULE_CODE.replace("x + y", "x + y + 100")
+    src = Path(aiflow.__file__).parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(module_dir)])}
+    env.pop("PYIRONFLOW_RELOAD_MODULES", None)  # None defers to it
+    child = subprocess.run(
+        [sys.executable, "-c", _RELOAD_CASE, str(module_dir), loader, str(flag)]
+        + [changed],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert child.returncode == 0, child.stderr
+    expected = "101" if flag is True else "1"
+    assert child.stdout.split()[-2:] == [expected, expected]
 
 
 if __name__ == "__main__":

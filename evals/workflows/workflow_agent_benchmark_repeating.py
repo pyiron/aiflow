@@ -18,8 +18,9 @@ What to do with it
 ------------------
 1. Pick ``tier`` and ``limit``.  Start with ``limit=1`` — a single generation
    turn costs real money.
-2. Set ``workdir`` to a dated directory.  The run goes into
-   ``<workdir>/<model>_<hash>/rep_NNN/<arm>/<task>``.
+2. Pick ``harness`` and ``model``, and set ``workdir`` to a dated directory
+   on storage the cluster reaches.  The run goes into
+   ``<workdir>/<condition tag>/rep_NNN/<arm>/<task>``.
 3. ``arms`` switches a whole branch off: ``"aiflow"`` or ``"scratch"`` alone
    runs half the graph and spends half the money.
 4. ``repeats`` adds independent repetitions and Wilson confidence intervals.
@@ -38,7 +39,8 @@ What to do with it
 
 from aiflow.core import Workflow
 from aiflow.core.stdlib.executors import SlurmExecutor
-from aiflow_evals.nodes import BenchmarkReport, PlotBenchmark, _BenchmarkSuiteCore
+from aiflow_evals.nodes import BenchmarkReport, PlotBenchmark
+from aiflow_evals.nodes.suite import _BenchmarkSuiteCore
 
 wf = Workflow("workflow_agent_benchmark_repeating")
 wf.storage_enabled = True

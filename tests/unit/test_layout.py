@@ -1,11 +1,12 @@
 """A package imports only itself and the packages below it; so do its tests.
 
 :data:`LAYERS` is the one statement of the layering: ``aiflow.core`` is the
-bottom layer, ``aiflow.database`` and ``aiflow.ai`` build on core only, and
-``aiflow.gui`` on all three.  The same table applies to the tests of each
-package: a core test that reaches into the GUI tests the GUI, and passes or
-skips depending on what else is installed.  A rule that spans packages is
-tested directly in ``tests/unit``, whose top-level modules are not checked.
+bottom layer, ``aiflow.database`` and ``aiflow.discovery`` build on core only,
+``aiflow.ai`` on core and ``aiflow.discovery``, and ``aiflow.gui`` on all
+four.  The same table applies to the tests of each package: a core test that
+reaches into the GUI tests the GUI, and passes or skips depending on what else
+is installed.  A rule that spans packages is tested directly in ``tests/unit``,
+whose top-level modules are not checked.
 
 The test helpers in ``tests/unit/fixtures`` and the contract suites in
 ``tests/unit/contracts`` belong to core unless a module says otherwise with a
@@ -31,8 +32,9 @@ SRC = REPO / "src" / "aiflow"
 LAYERS = {
     "core": (),
     "database": ("core",),
-    "ai": ("core",),
-    "gui": ("core", "database", "ai"),
+    "discovery": ("core",),
+    "ai": ("core", "discovery"),
+    "gui": ("core", "database", "ai", "discovery"),
 }
 
 #: The functions that import the module whose name they are given.

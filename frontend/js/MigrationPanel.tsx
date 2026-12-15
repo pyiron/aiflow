@@ -297,7 +297,7 @@ export default function MigrationPanel({
             onChange={setOldPath}
             onBrowse={() => setPickerTarget(pickerTarget === "old_path" ? null : "old_path")}
             browseActive={pickerTarget === "old_path"}
-            placeholder="pyiron_nodes.foo.StaticEnergy"
+            placeholder="my_nodes.old_module.MyNode"
           />
           {pickerTarget === "old_path" && (
             <NodePicker
@@ -313,7 +313,7 @@ export default function MigrationPanel({
             onChange={setNewPath}
             onBrowse={() => setPickerTarget(pickerTarget === "new_path" ? null : "new_path")}
             browseActive={pickerTarget === "new_path"}
-            placeholder="pyiron_nodes.bar.AseStatic"
+            placeholder="my_nodes.new_module.MyNode"
           />
           {pickerTarget === "new_path" && (
             <NodePicker
@@ -335,7 +335,7 @@ export default function MigrationPanel({
             onChange={setNodePath}
             onBrowse={() => setPickerTarget(pickerTarget === "node_path" ? null : "node_path")}
             browseActive={pickerTarget === "node_path"}
-            placeholder="pyiron_nodes.foo.StaticEnergy"
+            placeholder="my_nodes.old_module.MyNode"
           />
           {pickerTarget === "node_path" && (
             <NodePicker

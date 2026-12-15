@@ -17,8 +17,8 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 - **Visual Jupyter editor** — drag-and-drop workflow canvas (ReactFlow widget) with live execution and node browser
 - **Hash-based caching** — expensive nodes are skipped automatically when their inputs are unchanged
 - **Save / load** — workflows serialise to executable Python (`.py`) or JSON and round-trip perfectly
-- **Parallel & remote execution** — thread pool, SLURM, and Work Queue executors out of the box
-- **Rich node library** — `pyiron_nodes` ships nodes for math, plotting, DataFrames, and atomistic simulations
+- **Parallel & remote execution** — thread and process pools, Slurm and Flux executors out of the box
+- **Pluggable node libraries** — install a package of nodes that registers itself, or name one in the settings, and aiflow finds its nodes; the standard library covers control flow, sweeps, executors and file I/O
 - **AI-assisted workflow generation** — `aiflow.ai` uses an LLM to search the node catalog and draft workflows from natural-language prompts
 
 ---
@@ -35,9 +35,6 @@ cd aiflow
 # clone needs Node.js)
 pip install ".[all]"
 
-# Install the node library (lives in a separate repo)
-pip install git+https://github.com/pyiron/pyiron_nodes.git
-
 # Optional: the evaluation suite for the AI assistant (the agentic-workflow
 # benchmark)
 pip install ./evals
@@ -46,11 +43,27 @@ pip install ./evals
 `pip install .` alone installs the headless engine (`aiflow.core`, with its
 HDF5 result cache) without the GUI or the assistant.  The
 extras are `ai` (the assistant and its tool server), `database` (the SQL
-databases), `gui` (which includes `ai` and `database`) and `all`.
+databases), `discovery` (node discovery with sim-atlas), `gui` (which includes
+`ai`, `database` and `discovery`) and `all`.
 
-> **Python 3.11+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
+> **Python 3.12+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
 
-The simulation codes some `pyiron_nodes` nodes drive (LAMMPS and others) are not pip packages; see the `pyiron_nodes` repository for setting them up.
+### Node libraries
+
+Nodes beyond aiflow's standard library (`aiflow.core.stdlib`) come from node
+libraries: Python packages of nodes, installed on their own.  A library that
+registers itself with an entry point in the `aiflow.node_libraries` group,
+naming its package, is found as soon as it is installed:
+
+```toml
+# the node library's pyproject.toml
+[project.entry-points."aiflow.node_libraries"]
+my_nodes = "my_nodes"
+```
+
+Any other installed package of nodes is named by its module under
+**Settings → Node libraries** in the GUI.  See
+[Node libraries](docs/getting-started.md#node-libraries).
 
 ### Development install
 
@@ -70,8 +83,6 @@ If you prefer to use the cloned source without installing, set `PYTHONPATH` so P
 ```bash
 # Run from inside the cloned aiflow directory
 export PYTHONPATH="$(pwd)/src:$(pwd)/evals/src"
-# pyiron_nodes still needs pip:
-pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 Verify the installation:
@@ -188,53 +199,60 @@ The same pattern gives lazy `if/else`: `Branch` receives two alternative nodes a
 
 ## Application Cases
 
-### Materials science — atomistic simulations
+### Materials science — a potential-energy scan
 
-aiflow ships a complete node library for atomistic simulation workflows. The example below builds a Mg grain boundary, relaxes it with a machine-learning interatomic potential (GRACE), and computes formation energies across a set of Al defect concentrations — all as a reproducible, cacheable graph:
+Domain nodes (structures, calculators, analysis) come from a node library; the
+example defines a toy one itself.  It scans the Lennard-Jones energy of a dimer
+over a range of distances, with one record per distance, as a reproducible,
+cacheable graph:
 
 ```python
-from aiflow.core import Workflow
-from pyiron_nodes.atomistic.structure.build import Bulk
-from pyiron_nodes.atomistic.structure.transform import RepeatXYZ, RotateAxisAngle, Stack
-from pyiron_nodes.atomistic.engine.ase import GRACE
-from pyiron_nodes.atomistic.calculator.ase import Relax
-from pyiron_nodes.controls import IterToDataFrame
-from pyiron_nodes.math_utils import Linspace
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.stdlib.controls import Sweep
+from aiflow.core.stdlib.utilities import Linspace
 
-wf = Workflow("mg_grain_boundary")
-wf.bulk_mg     = Bulk(name="Mg", crystalstructure="hcp")
-wf.grain1      = RepeatXYZ(structure=wf.bulk_mg.outputs.structure, repeat_x=2, repeat_y=2, repeat_z=3)
-wf.grain2      = RotateAxisAngle(structure=wf.grain1.outputs.structure, angle=21.79)
-wf.bicrystal   = Stack(bottom=wf.grain1.outputs.structure,
-                        top=wf.grain2.outputs.structure)
-wf.engine      = GRACE(model="GRACE-2L-OAT22")
-wf.relax_tmpl  = Relax(engine=wf.engine)
-wf.sweep       = IterToDataFrame(
-    node=wf.relax_tmpl,
-    input_label="structure",
-    values=wf.bicrystal.outputs.structure,
-)
+
+@as_function_node
+def LennardJones(distance: float = 3.8, epsilon: float = 0.0104, sigma: float = 3.4):
+    energy = 4 * epsilon * ((sigma / distance) ** 12 - (sigma / distance) ** 6)
+    return energy
+
+
+wf = Workflow("dimer_scan")
+wf.distances  = Linspace(x_min=3.2, x_max=6.0, num_points=15)
+wf.lj_tmpl    = LennardJones()
+wf.scan       = Sweep(node=wf.lj_tmpl, input_label="distance", values=wf.distances)
 wf.run()
+records = wf.scan.outputs.records.value   # [{"distance": 3.2, "energy": ..., "error": None}, ...]
 ```
 
 ### Scientific parameter sweeps
 
-Connect a simulation node to `IterToDataFrame` to sweep over temperatures, pressures, concentrations, or any other parameter:
+Connect a simulation node to `Map` (or `Sweep`) to run it over temperatures,
+pressures, concentrations, or any other parameter:
 
 ```python
-from pyiron_nodes.math_utils import Linspace
-from pyiron_nodes.controls import IterToDataFrame
-from pyiron_nodes.atomistic.engine.lammps import LammpsEngine
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.stdlib.controls import Map
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow.core.stdlib.utilities import Linspace
+
+
+@as_function_node
+def ThermalEnergy(temperature: float = 300.0, n_atoms: int = 100):
+    energy = 1.5 * n_atoms * 8.617e-5 * temperature   # eV
+    return energy
+
 
 wf = Workflow("temperature_sweep")
-wf.temperatures   = Linspace(start=300.0, stop=1200.0, num=10)
-wf.engine         = LammpsEngine()
-wf.lammps_tmpl    = RunLammps(engine=wf.engine)
-wf.results        = IterToDataFrame(
-    node=wf.lammps_tmpl,
+wf.temperatures = Linspace(x_min=300.0, x_max=1200.0, num_points=10)
+wf.energy_tmpl  = ThermalEnergy(n_atoms=256)
+wf.pool         = ThreadPoolExecutor(max_workers=4)
+wf.results      = Map(
+    node=wf.energy_tmpl,
     input_label="temperature",
-    values=wf.temperatures.outputs.linspace,
-    executor=None,   # swap in ThreadPoolExecutor for parallel runs
+    values=wf.temperatures,
+    executor=wf.pool,   # leave out to run the iterations one after another
 )
 wf.run()
 ```
@@ -249,7 +267,6 @@ from aiflow.gui import PyironFlow
 flow = PyironFlow(
     wf_list=[wf],            # pass existing workflows
     workflow_path="./wf",    # directory for saving/loading
-    nodes_path="./nodes",    # custom node modules
 )
 flow.gui                     # renders the widget in a Jupyter cell
 ```
@@ -261,17 +278,19 @@ The canvas shows nodes as cards, ports as coloured handles, and edges as draggab
 The AI panel in `aiflow.gui` is backed by `aiflow.ai`: an agent (Claude Code or
 any OpenAI-compatible model) that writes a workflow from a natural-language
 request, validates it, and repairs it until it builds and runs. It composes
-workflows from whatever node library the editor is pointed at (`nodes_path`),
-and writes its own nodes when there is none. `aiflow.ai` itself does not depend
-on any node library; a library registers itself with it (`aiflow_nodes`
-does).  The agentic-workflow benchmark that evaluates the assistant lives in
-`evals/`.
+workflows from the installed node libraries and those named in the `discovery`
+settings (Settings → Node libraries: installed packages, by module name), and writes its
+own nodes when there is none. `aiflow.ai` itself does not depend
+on any node library: it finds them through `aiflow.discovery`, where a library
+registers itself.  The agentic-workflow benchmark that evaluates the assistant
+lives in `evals/`.
 
 ```python
-from aiflow.ai.node_library import resolve_library
+from aiflow.discovery import get_discovery
 
-library = resolve_library()          # the installed plugin's library, or None
-print(library.index()[:500])         # the catalogue the agent picks nodes from
+discovery = get_discovery()          # every discovered library, as the assistant sees them
+print([library.name for library in discovery.libraries()])
+print(discovery.search("energy")[:5])   # the nodes the agent picks from
 ```
 
 ---
@@ -282,9 +301,9 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 |--------------|-------------|------|
 | `aiflow` | `aiflow.core` | Graph, node, edge, workflow engine, hash-based result caching |
 | | `aiflow.database` | PostgreSQL instance database: a result store with a queryable table |
+| | `aiflow.discovery` | Node discovery: node libraries, their nodes, sim-atlas servers (extra `discovery`) |
 | | `aiflow.ai` | AI workflow assistant, independent of any node library (extra `ai`) |
 | | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |
-| `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |
 | `aiflow-evals` (`evals/`) | `aiflow_evals` | Evaluation suite for `aiflow.ai`: the agentic-workflow benchmark |
 
 The widget's TypeScript sources live in `frontend/` and are compiled into

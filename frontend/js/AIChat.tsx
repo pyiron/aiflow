@@ -18,8 +18,8 @@ interface AIChatProps {
   onApplyCode?: (code: string) => void;
   /** Persist a control-bar change without sending a request */
   onConfigChange?: (config: AIConfig) => void;
-  /** Ask the engine which models it offers, for the model combo box */
-  onRefreshModels?: (backend: string) => void;
+  /** Ask the engines again which models they offer, for the model combo box */
+  onRefreshModels?: () => void;
   /** Write the whole transcript to disk under this name */
   onSaveConversation?: (name: string) => void;
   /** Replace the transcript with a saved one */
@@ -126,7 +126,7 @@ export function suggestedName(messages: ChatMessage[]): string {
 
 /** What the panel falls back to before Python has sent its saved settings. */
 const DEFAULT_CONFIG: AIConfig = {
-  backend: "claude_code",
+  harness: "claude",
   model: "sonnet",
   mode: "create",
   verify: "executes",
@@ -134,16 +134,10 @@ const DEFAULT_CONFIG: AIConfig = {
   optimize: true,
 };
 
-/**
- * Models to offer before Python has sent its own lists.
- *
- * Mirrors pyiron_ai.workflow_assistant.available_models: Claude Code's aliases
- * are fixed, while the OpenAI-compatible endpoint only gives up its real list
- * when asked over the network — hence the refresh button next to the field.
- */
-const FALLBACK_MODELS: Record<string, string[]> = {
-  claude_code: ["sonnet", "opus", "haiku", "fable"],
-  openai: ["openai-gpt-oss-120b"],
+/** How the engine list names the harnesses aiflow ships; others go by name. */
+const ENGINE_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  deepagents: "Deep Agents",
 };
 
 /** The select entry that swaps the dropdown for a free-text model id. */
@@ -329,11 +323,15 @@ export default function AIChat({
     onConfigChange?.(next);
   };
 
-  /** The models *backend* offers, as far as the panel knows. */
-  const modelsFor = (backend: string): string[] =>
-    aiState?.models?.[backend] ?? FALLBACK_MODELS[backend] ?? [];
+  /** The models *harness* offers, as far as the panel knows. */
+  const modelsFor = (harness: string): string[] =>
+    aiState?.models?.[harness] ?? [];
 
-  const models = modelsFor(config.backend as string);
+  const harness = config.harness ?? "";
+  const models = modelsFor(harness);
+  // The engines Python reported, and the configured one even before it has.
+  const engines = Object.keys(aiState?.models ?? {});
+  if (harness && !engines.includes(harness)) engines.push(harness);
   // A model the engine's list does not have can only have been typed in, so the
   // free-text field is what should be showing it.
   const [customPicked, setCustomPicked] = useState(false);
@@ -345,7 +343,7 @@ export default function AIChat({
   const modelCheck =
     check &&
     check.model === config.model &&
-    check.backend === config.backend &&
+    check.harness === config.harness &&
     MODEL_CHECK_STYLE[check.status ?? ""]
       ? check
       : undefined;
@@ -353,16 +351,15 @@ export default function AIChat({
   /**
    * Switch engine, taking the model with it.
    *
-   * One settings file serves both engines, so a Claude alias left in the field
-   * after switching to OpenAI would be sent to a provider that has never heard
-   * of it.  Python's `_model_for` corrects that before the request goes out;
-   * moving the field too is what makes the panel agree with what it will send.
+   * One settings file serves every engine, and a model one engine knows is
+   * usually meaningless to another, so the field moves to the new engine's
+   * first suggestion unless that engine offers the model too.
    */
-  const updateBackend = (backend: AIConfig["backend"]) => {
-    const next = modelsFor(backend as string);
-    const keep = config.model && next.includes(config.model);
+  const updateHarness = (next: string) => {
+    const offered = modelsFor(next);
+    const keep = config.model && offered.includes(config.model);
     if (!keep) setCustomPicked(false);
-    updateConfig({ backend, ...(keep ? {} : { model: next[0] ?? "" }) });
+    updateConfig({ harness: next, ...(keep ? {} : { model: offered[0] ?? "" }) });
   };
 
   // Auto-scroll to bottom when messages change
@@ -981,16 +978,17 @@ export default function AIChat({
         <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
           Engine
           <select
-            className="ai-backend-select"
-            value={config.backend}
+            className="ai-harness-select"
+            value={harness}
             disabled={running}
-            onChange={(e) =>
-              updateBackend(e.target.value as AIConfig["backend"])
-            }
+            onChange={(e) => updateHarness(e.target.value)}
             style={CONTROL_STYLE}
           >
-            <option value="claude_code">Claude Code</option>
-            <option value="openai">OpenAI</option>
+            {engines.map((name) => (
+              <option key={name} value={name}>
+                {ENGINE_LABELS[name] ?? name}
+              </option>
+            ))}
           </select>
         </label>
 
@@ -1042,14 +1040,14 @@ export default function AIChat({
           {onRefreshModels && (
             <button
               className="ai-refresh-models"
-              onClick={() => onRefreshModels(config.backend as string)}
+              onClick={() => onRefreshModels()}
               disabled={running}
               style={{
                 ...CONTROL_STYLE,
                 cursor: running ? "not-allowed" : "pointer",
                 opacity: running ? 0.5 : 1,
               }}
-              title="Fetch the list of models this engine offers, and check the one that is set"
+              title="Ask the engines again for their models, and check the one that is set"
             >
               ↻
             </button>

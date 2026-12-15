@@ -2,7 +2,7 @@
 
 [![GitHub stars](https://img.shields.io/github/stars/pyiron/aiflow?style=social)](https://github.com/pyiron/aiflow)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/pyiron/aiflow/blob/main/LICENSE)
-[![Python](https://img.shields.io/badge/python-3.11+-green.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12+-green.svg)](https://www.python.org/downloads/)
 
 **PyIron AI Flow** is a powerful graph-based workflow system designed for scientific computing and complex data processing pipelines. It provides a flexible, scalable framework for building, executing, and managing computational workflows with support for parallel execution, remote processing, and HPC integration.
 
@@ -85,10 +85,15 @@ The system consists of several key components:
 Install the complete PyIron AI Flow system:
 
 ```bash
-pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]"
 ```
 
-For detailed installation instructions, see the [Installation Guide](getting-started.md).
+Nodes beyond aiflow's standard library come from node libraries, installed on
+their own: a library that registers under the `aiflow.node_libraries` entry
+point is found when it is installed, and any other is named by its module under
+**Settings → Node libraries**.  For detailed installation instructions, see the
+[Installation Guide](getting-started.md), and for node libraries,
+[Node libraries](getting-started.md#node-libraries).
 
 ## 🔄 Execution Modes
 

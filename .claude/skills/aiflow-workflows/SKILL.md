@@ -30,8 +30,10 @@ broken most often.
 - **Type-hint every input.**  The GUI renders input boxes from the hints; use
   `Literal[...]` for enum-like strings and `X | None` when `None` is valid
   (`Optional[X]`, common in node libraries, works too).
-- **Never add `from __future__ import annotations`** to a module that defines
-  nodes or group factories: the hints are evaluated at runtime.
+- **`from __future__ import annotations` is harmless:** port types resolve
+  against the module's globals either way.  A name imported only under
+  `TYPE_CHECKING` can't be resolved: its port stays a string, unchecked, and
+  aiflow warns.
 - **Import inside the node body** so the node stays self-contained.
 - **Output labels** are inferred from the variable names in the `return`
   statement (`return a, b` gives ports `"a"` and `"b"`).  Pass labels to the
@@ -46,6 +48,8 @@ broken most often.
 
 ## Workflows and groups
 
+- **Name:** a workflow saved as `workflows/<name>.py` is created with
+  `Workflow("<name>")`, the same lowercase snake_case string as the file name.
 - **Run** a complete workflow with `wf.run()`.  Call `node.pull()` only inside
   a higher-order node when a plugged-in node must be computed on demand.
 - **Group ports:** every parameter of a `@group_node` factory becomes an outer

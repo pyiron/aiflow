@@ -1,0 +1,23 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "omitted",
+  "description": "",
+  "force_module_reload": null,
+  "nodes": {
+    "echo": {
+      "type": "fixtures.nodes.Echo",
+      "label": "echo",
+      "inputs": {
+        "k": {
+          "value": 1.0
+        }
+      },
+      "expanded": false,
+      "omitted": [
+        "value"
+      ]
+    }
+  },
+  "edges": []
+}

@@ -19,12 +19,13 @@ Covers:
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 
 import numpy as np
 import pytest
 
-from aiflow.core import PortList, Workflow
+from aiflow.core import PortList, Workflow, as_function_node
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.ports import get_port_list
 from fixtures.nodes import (
@@ -496,7 +497,21 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 # =========================================================================== #
 
 
+def _halves(x: float = 1.0):
+    return x / 2, x / 2
+
+
 class TestWorkflowSaveLoadCode(unittest.TestCase):
+    def test_a_node_made_by_calling_the_decorator_reloads(self):
+        """With the labels the call gave it."""
+        wf = Workflow("w")
+        wf.h = as_function_node(["first", "second"], isolate=True)(_halves)(x=3.0)
+        # As if defined in a script; a test module can be imported, so isn't local.
+        wf.h._module_path = "__main__._halves"
+        with tempfile.TemporaryDirectory() as td:
+            loaded = Workflow.load(wf.save(td, format="code"))
+        self.assertEqual(loaded.run(), {"h": {"first": 1.5, "second": 1.5}})
+
     def test_save_creates_py_file(self, tmp_path=None):
         import pathlib
         import tempfile
@@ -937,7 +952,7 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
 
     def test_stub_source_required_before_defaulted_params(self):
         """Stub source for unavailable nodes must put required params first."""
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = Add(x=1.0, y=2.0)
         # Make x required (no default) and y defaulted — x is first in ports.
@@ -1061,7 +1076,7 @@ class TestPortListPersistence(unittest.TestCase):
         self.assertNotIn("from aiflow.core import PortList", code)
 
     def test_stub_source_reconstructs_the_declaration(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = JoinValues(items=["a", "b"])
         stub = _stub_source_from_node(node)
@@ -1084,9 +1099,9 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
     """
 
     def _format(self, item_type):
-        from aiflow.core.graph_to_workflow import _format_port_list
+        from aiflow.core.node_source import format_port_list
 
-        return _format_port_list(PortList(["a"], item_type=item_type))
+        return format_port_list(PortList(["a"], item_type=item_type))
 
     def test_builtin_item_types_are_emitted_inline(self):
         self.assertEqual(self._format(str), "PortList(['a'], item_type=str)")
@@ -1119,7 +1134,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
                 self.assertEqual(rebuilt.item_type, item_type)
 
     def test_stub_source_keeps_the_item_type(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         stub = _stub_source_from_node(SumInts(a=1, b=2))
 
@@ -1163,3 +1178,137 @@ def test_code_export_does_not_take_the_truth_value_of_an_input(value, exported):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# =========================================================================== #
+#  Factory signature defaults                                                   #
+# =========================================================================== #
+
+
+class TestFactoryDefaultsSurviveExport(unittest.TestCase):
+    """A @group_node signature's defaults must reappear in the generated code.
+
+    ``GroupFactory.__call__`` clears ``_has_explicit_default`` on ports still at
+    their default (to keep node hashes independent of the signature), so the
+    exporter cannot read the defaults from that flag.
+    """
+
+    @staticmethod
+    def _group():
+        from aiflow.core import group_node
+
+        @group_node("out")
+        def Scaled(x, factor=2.0, name="a", offset=None):
+            from aiflow.core import Workflow
+            from fixtures.nodes import Add, Greet, Mul
+
+            inner = Workflow("Scaled")
+            inner.mul = Mul(x=x, y=factor)
+            inner.add = Add(x=inner.mul.outputs.result, y=offset)
+            inner.greet = Greet(name=name)
+            return inner.add
+
+        return _local(Scaled(x=1.0))
+
+    def _export(self, group):
+        wf = Workflow("fd")
+        wf.group = group
+        return regenerate(wf._graph, workflow_name="fd", group_style="decorator")
+
+    def test_defaults_appear_in_exported_signature(self):
+        code, _ = self._export(self._group())
+        self.assertIn("def Scaled(x, factor=2.0, name='a', offset=None):", code)
+
+    def test_regenerated_group_has_same_defaults(self):
+        _, ns = self._export(self._group())
+        rebuilt = ns["wf"].group
+        values = {k: p._value for k, p in rebuilt.inputs.items()}
+        self.assertEqual(values["factor"], 2.0)
+        self.assertEqual(values["name"], "a")
+        self.assertIsNone(values["offset"])
+
+    def test_defaults_survive_save_and_transport(self):
+        import json
+        import pickle
+
+        from aiflow.core.graph_format import group_from_dict, group_to_dict
+        from aiflow.core.node import GroupNode
+
+        group = self._group()
+        doc = json.loads(json.dumps(group_to_dict(group)))
+        for restored in (
+            group_from_dict(GroupNode, doc),
+            pickle.loads(pickle.dumps(group)),
+        ):
+            self.assertEqual(restored._factory_defaults, group._factory_defaults)
+
+    def test_document_without_the_key_still_loads(self):
+        from aiflow.core.graph_format import group_from_dict, group_to_dict
+        from aiflow.core.node import GroupNode
+
+        doc = group_to_dict(self._group())
+        doc.pop("factory_defaults")
+        self.assertEqual(group_from_dict(GroupNode, doc)._factory_defaults, {})
+
+    def test_hash_flag_is_still_cleared_on_default_ports(self):
+        # The hash must keep ignoring the signature's defaults.
+        group = self._group()
+        self.assertFalse(group.inputs.ports["factor"]._has_explicit_default)
+
+
+class TestExplicitNoneSurvivesExport(unittest.TestCase):
+    """``wf.g = G(opt=None)`` for a parameter without a signature default.
+
+    The call used to be exported without ``opt=None``, so the reloaded group had
+    an unset (required) port instead of None.
+    """
+
+    @staticmethod
+    def _group():
+        from aiflow.core import as_function_node, group_node
+
+        @as_function_node
+        def Opt(a, b=None):
+            out = a
+            return out
+
+        @group_node("out")
+        def G(a, b):
+            from aiflow.core import Workflow
+
+            inner = Workflow("G")
+            inner.opt = Opt(a=a, b=b)
+            return inner.opt
+
+        return _local(G(a=1.0, b=None))
+
+    def test_none_is_written_to_the_call(self):
+        wf = Workflow("n")
+        wf.g = self._group()
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="n", group_style="decorator"
+        )
+        self.assertIn("b=None", code)
+
+    def test_signature_default_none_is_not_repeated(self):
+        from aiflow.core import as_function_node, group_node
+
+        @as_function_node
+        def Opt2(a, b=None):
+            out = a
+            return out
+
+        @group_node("out")
+        def H(a, b=None):
+            from aiflow.core import Workflow
+
+            inner = Workflow("H")
+            inner.opt = Opt2(a=a, b=b)
+            return inner.opt
+
+        wf = Workflow("n2")
+        wf.h = _local(H(a=1.0))
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="n2", group_style="decorator"
+        )
+        self.assertNotIn("b=None)", code.split("wf.h = ")[1])

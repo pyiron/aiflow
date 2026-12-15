@@ -20,6 +20,7 @@ that uses it:
 | `core` | Where workflows, stored results and the assistant's files go | `aiflow.core.settings` |
 | `database` | The instance database connection, without its password | `aiflow.database.settings` |
 | `ai` | The assistant's options and the OpenAI-compatible endpoint | `aiflow.ai.settings` |
+| `discovery` | Node libraries beyond the installed plugins, sim-atlas servers, the custom nodes package | `aiflow.discovery.config` |
 | `gui` | The GUI's own controls and its layout | `aiflow.gui.settings_manager` |
 | `secrets` | API keys and passwords, only on a machine without a keyring | `aiflow.core.secrets` |
 
@@ -33,18 +34,20 @@ A complete file looks like this; every section and every entry is optional:
     "database": "alice", "user": "alice", "table_name": "nodes"
   },
   "ai": {
-    "assistant": {"backend": "claude_code", "model": "sonnet"},
+    "assistant": {"harness": "claude", "model": "sonnet"},
     "openai_base_url": ""
+  },
+  "discovery": {
+    "libraries": [],
+    "servers": [],
+    "custom_nodes": ""
   },
   "gui": {
     "debug": false,
     "force_module_reload": null,
     "workflow_path": "",
-    "nodes_path": "",
     "extra_workflow_paths": [],
-    "allow_remote_source_exec": false,
     "recording_enabled": true,
-    "node_catalog_url": "",
     "layout": {"flow_widget_width": 1200, "flow_widget_height": 800,
                "output_widget_width": 400}
   },
@@ -74,6 +77,15 @@ Secrets in the system keyring are not affected: their keyring entries are
 unchanged, so they are found again.  Once everything is entered again, delete
 the old keys from the file.
 
+The node settings of the `gui` section, `nodes_path` and `node_catalog_url`,
+are migrated once, the first time the GUI starts: the catalog URL becomes the
+only entry of `discovery.servers`, and a node folder that is an installed
+package becomes `discovery.custom_nodes`.  The root of a node library installed
+as a plugin, and the workflow folder that older versions saved as the default,
+are dropped silently, since both are found without it.  Any other node folder
+is no longer used, and the GUI log says so: install it as a package (`pip install -e`) and
+name it under [Node libraries](#node-libraries).
+
 The assistant's files moved from `<root>/pyiron_core_data/ai_storage` to
 `<root>/ai_storage`; sessions and chats in the old directory are not moved.
 
@@ -101,7 +113,7 @@ print(storage_paths().data)  # <home>/my_project_data/.storage
 
 ## Secrets
 
-Three secrets are stored: the API keys of the two assistant backends and the
+Three secrets are stored: the two API keys the assistant's engines use and the
 instance database's password.  Every part of aiflow looks a secret up in the
 same order, and the first place that holds it wins:
 
@@ -124,7 +136,7 @@ same order, and the first place that holds it wins:
 The database password is stored per connection, so two databases never share
 one.  The settings panel shows for each secret whether it is set and where it
 was found, never its value.  A secret saved in the panel is used by the
-assistant, the `claude` CLI and the database connection alike.
+assistant's engines and the database connection alike.
 
 ## Database
 
@@ -151,7 +163,7 @@ and runs a workflow on it with `Workflow(name, store=db)` or
 
 ## Assistant
 
-The `ai` section holds the assistant's options (`assistant`: backend, model,
+The `ai` section holds the assistant's options (`assistant`: harness, model,
 mode and limits), which you choose in the AI panel, and the OpenAI-compatible
 endpoint (`openai_base_url`), which you set in the settings panel.  Both are
 read each time the assistant uses them:
@@ -159,9 +171,25 @@ read each time the assistant uses them:
 ```python
 from aiflow.ai import settings
 
-print(settings.load_config().backend)
+print(settings.load_config().harness)
 print(settings.get_api_base())  # the endpoint, else OPENAI_API_BASE, else the default
 ```
+
+`harness` names the engine the assistant runs on; the AI panel's **Engine**
+list offers the ones that are installed:
+
+| Harness | Engine | Installed with | Models |
+|---|---|---|---|
+| `claude` (the default) | Claude Code, through the Claude Agent SDK | the `ai` extra (and so `gui`) | Claude Code's aliases (`sonnet`, `opus`, `haiku`, `fable`) or full model ids; it signs in with the Anthropic API key or Claude Code's own login |
+| `deepagents` | LangChain Deep Agents | the `deepagents` extra (and so `all`) | `"provider:model"`: `anthropic:<model>` with the Anthropic API key, or `openai:<model>` on the OpenAI-compatible endpoint with the OpenAI-compatible API key |
+
+The OpenAI-compatible endpoint is used only by the `deepagents` harness's
+`openai:` models, so the settings panel offers it only when that harness is
+installed.  An engine becomes available after aiflow is installed again with
+its extra (`pip install -e ".[all]"`): the harnesses are found through the
+package's entry points.  A settings file naming an engine that is not
+installed, or written before there were harnesses (`"backend": ...`), loads
+with the default engine.
 
 ## GUI settings
 
@@ -237,31 +265,43 @@ searched when a workflow file is opened.
 flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
 ```
 
-### Nodes Path
-
-**Type**: `string` (path)  
-**Default**: `""` (the first registered node library, else the workflow path)
-
-Directory containing node modules.
-
-```{.python continuation}
-# Custom node modules location
-flow = PyironFlow(nodes_path="my_nodes")
-```
-
-The parent directory of the nodes path is added to `sys.path`, so the node
-package can be imported by name.
-
-### Recording, Remote Source and Node Catalog
+### Recording
 
 - `recording_enabled` (default `true`): whether graphs in newly opened tabs
   start with storing results switched on.  Each tab switches it for its own
   graph from the toolbar.
-- `allow_remote_source_exec` (default `false`): whether a node dragged in from
-  the remote node catalog may run the source code it carries.
-- `node_catalog_url` (default `""`): the base URL of the node catalog,
-  including its version prefix, e.g. `https://host/api/v1`.  Without one, the
-  `SIM_ATLAS_API_URL` environment variable is used.
+
+### Node libraries
+
+The `discovery` section of the config file is the only place node libraries,
+servers and the custom nodes package are configured.  Every entry is opt-in:
+with an empty section, the sidebar and the assistant see the node libraries
+installed as plugins, and no server is asked anything.
+
+- `libraries` (default `[]`): module names of further node libraries.  A node
+  library is an installed package, named by its module; aiflow never adds a
+  folder to `sys.path`, so a folder of nodes has to be installed first
+  (`pip install -e <folder>`).
+- `servers` (default `[]`): base URLs of sim-atlas servers, including their
+  version prefix, e.g. `https://host/api/v1`.  Search in the sidebar also
+  finds their nodes.  aiflow never runs a server's source in place: dropping
+  or choosing a node that is not installed opens a dialog with its install
+  hint (`pip install <name>==<version>`, or `conda install` when the server
+  names a conda package) and, when a custom nodes package is set, **Use
+  locally**, with the node's source.  Confirming it saves exactly the source
+  shown into the custom package's `atlas` package (`<custom_nodes>.atlas.<module>`,
+  headed by a comment naming the server and the node's sim-atlas id) and adds
+  the node from there, so a saved workflow reloads it like any other node.
+  The workflow assistant cannot confirm it; it shows the install hint instead.
+- `custom_nodes` (default `""`): the module name of the one package new nodes
+  are written into.  `NodeDiscovery.create_custom_package` writes a skeleton;
+  install it with `pip install -e`, then name it here.
+
+```{.python continuation}
+from aiflow.discovery import DiscoveryConfig
+
+DiscoveryConfig(libraries=("my_nodes",), servers=()).save()
+```
 
 ### Layout
 
@@ -314,11 +354,8 @@ ControlSettings(
     debug=False,
     force_module_reload=None,
     workflow_path="",
-    nodes_path="",
     extra_workflow_paths=[],
-    allow_remote_source_exec=False,
     recording_enabled=True,
-    node_catalog_url="",
 )
 ```
 
@@ -366,11 +403,13 @@ flow = PyironFlow(force_module_reload=True)
 The panel is one form, always editable, in sections:
 
 - **General**: debug mode, force module reload, recording results to the
-  database, allowing remote source execution
-- **Paths**: workflow path, nodes path, additional workflow paths
-- **Node catalog**: the URL of the remote node catalog
+  database
+- **Paths**: workflow path, additional workflow paths
+- **Node libraries**: the module names of node libraries, sim-atlas servers,
+  and the custom nodes package
 - **Database**: the instance database connection and its password
-- **AI credentials**: the API keys and the OpenAI-compatible endpoint
+- **AI credentials**: the API keys, whether the Claude Code engine can run,
+  and the OpenAI-compatible endpoint (with the Deep Agents engine)
 
 ### Saving Settings
 
@@ -378,8 +417,8 @@ The panel is one form, always editable, in sections:
 2. Click **Save** (or **Revert** to discard them)
 3. Settings are:
    - Applied immediately to all workflow tabs
-   - Saved to `~/.pyiron_aiflow_config.json`, the GUI's controls to `gui` and
-     the database to `database`
+   - Saved to `~/.pyiron_aiflow_config.json`, the GUI's controls to `gui`, the
+     node libraries to `discovery` and the database to `database`
    - Persisted for future Jupyter sessions
 
 A key or password is saved as soon as you store it, to the first
@@ -398,9 +437,8 @@ nano ~/.pyiron_aiflow_config.json
 - Boolean values: `true` or `false` (not `"true"` or `"false"`)
 - Null values: `null` (not `"null"`)
 - Paths as strings
-- The `core` and `ai` sections and the node catalog URL apply at once; the
-  rest of the `gui` section and the `database` section when the next
-  `PyironFlow` is created
+- The `core`, `ai` and `discovery` sections apply at once; the `gui` and
+  `database` sections when the next `PyironFlow` is created
 
 To reset all settings to their defaults, remove the file:
 
@@ -423,7 +461,6 @@ flow = PyironFlow(
     debug=True,
     force_module_reload=True,
     workflow_path="my_workflows",
-    nodes_path="my_nodes",
 )
 ```
 
@@ -503,13 +540,11 @@ Organize workflows by project:
 ```{.python continuation}
 project_flow = PyironFlow(
     workflow_path="my_project/workflows",
-    nodes_path="my_project/nodes",
 )
 ```
 
 **Benefits**:
 - Keep project workflows separate
-- Use project-specific node modules
 - Easier task management
 
 ### Testing with Module Reload
@@ -578,7 +613,7 @@ connect.
 
 ### Path Configuration Issues
 
-**Problem**: Invalid workflow or nodes path.
+**Problem**: Invalid workflow path.
 
 **Solutions**:
 1. Ensure paths exist or will be created
@@ -591,21 +626,17 @@ connect.
 
 **Solutions**:
 1. Set `force_module_reload=True`
-2. Check if node modules are in `nodes_path`
+2. Check that the node library is installed (`pip install -e`) and listed
+   under [Node libraries](#node-libraries), or registered as a plugin
 3. Verify nodes are imported correctly
 
 ```{.python continuation}
-import os
-import sys
+import importlib.util
 
-# Force reload and verify path
-flow = PyironFlow(
-    force_module_reload=True,
-    nodes_path="my_nodes",
-)
+flow = PyironFlow(force_module_reload=True)
 
-# The parent directory of nodes_path is on sys.path
-print(os.path.dirname(os.path.abspath("my_nodes")) in sys.path)
+# An installed library is found by its module name
+print(importlib.util.find_spec("aiflow") is not None)
 ```
 
 ## Next Steps

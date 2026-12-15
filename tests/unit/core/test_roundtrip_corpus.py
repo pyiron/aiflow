@@ -13,8 +13,8 @@ opposed to validating on *every* ``save()`` call (which would re-execute the
 emitted source on each save — see the "Round-trip test" section of the doc).
 
 The reusable helper ``graph_iso`` compares two graphs up to the deterministic
-label-renaming allowed by assumption (A3): node set, node class, per-node
-unconnected input-port values, and the full edge-tuple set — recursing into
+label-renaming allowed by assumption (A3): node set, node class, isolate
+switch, per-node unconnected input-port values, and the full edge-tuple set — recursing into
 ``GroupNode`` subgraphs.
 
 NOTE: this module deliberately does NOT use ``from __future__ import
@@ -26,18 +26,24 @@ the string ``"Node"``, which the self-edge injection in
 
 import tempfile
 import unittest
+from concurrent.futures import Executor
+from dataclasses import fields, is_dataclass
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from aiflow.core import Workflow
-from aiflow.core.groups import GroupNode
+from aiflow.core import NotData, Workflow, get_hash
+from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
+from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
 from fixtures.nodes import (
     Add,
     AddGroup,
     ContainerDefaults,
+    Echo,
     FloatZeroDefault,
+    JoinValues,
     Mul,
     MulAddGroup,
     ZeroDefault,
@@ -47,12 +53,6 @@ from fixtures.nodes import (
 # =========================================================================== #
 #  Reusable structural-isomorphism helper                                       #
 # =========================================================================== #
-
-
-def _node_class_path(node) -> str:
-    """Fully-qualified class identity of a node (module + qualname)."""
-    cls = type(node)
-    return f"{cls.__module__}.{cls.__qualname__}"
 
 
 def _input_values(node) -> dict:
@@ -70,10 +70,41 @@ def _input_values(node) -> dict:
     }
 
 
-def _exact(values: dict) -> dict:
-    """The values with their types and the sign of a zero: ``False``, ``0`` and
-    ``0.0`` are equal, and are three different inputs."""
-    return {label: (type(v), repr(v)) for label, v in values.items()}
+def _differences(a, b, path: str = "") -> list[str]:
+    """Where *a* and *b* are not the same value, at any depth.  The same means
+    equal and of the same type, so ``False``, ``0`` and ``0.0`` are three
+    different inputs, and so are ``0.0`` and ``-0.0``; ``nan`` is the same as
+    ``nan``, and arrays are the same when their dtype, shape and elements are.
+    A dataclass defined in workflow code is a new class at each load, so its
+    instances are the same when their class names and fields are."""
+    if is_dataclass(a) and is_dataclass(b) and not isinstance(a, type):
+        names = [f"{type(x).__module__}.{type(x).__qualname__}" for x in (a, b)]
+        if names[0] != names[1]:
+            return [f"{path}: {a!r} != {b!r}"]
+        a, b = ({f.name: getattr(x, f.name) for f in fields(x)} for x in (a, b))
+    if type(a) is not type(b):
+        return [f"{path}: {a!r} != {b!r}"]
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return [f"{path}: keys {sorted(map(str, a.keys() ^ b.keys()))}"]
+        return [d for k in a for d in _differences(a[k], b[k], f"{path}/{k}")]
+    if isinstance(a, list | tuple):
+        if len(a) != len(b):
+            return [f"{path}: {a!r} != {b!r}"]
+        return [
+            d for i, x in enumerate(a) for d in _differences(x, b[i], f"{path}/{i}")
+        ]
+    if isinstance(a, np.ndarray):
+        same = (
+            a.dtype == b.dtype
+            and a.shape == b.shape
+            and np.array_equal(a, b, equal_nan=True)
+        )
+    elif isinstance(a, float | np.floating):
+        same = repr(a) == repr(b)
+    else:
+        same = a == b
+    return [] if same else [f"{path}: {a!r} != {b!r}"]
 
 
 def _edge_tuples(graph) -> set:
@@ -91,8 +122,8 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
     """Return ``(is_isomorphic, differences)`` for two graphs.
 
     Structural isomorphism up to assumption (A3): identical node labels, node
-    classes, unconnected input-port values, and edge tuples, recursing into
-    ``GroupNode`` subgraphs; and the same storage switch
+    classes, isolate switches, unconnected input-port values, and edge tuples,
+    recursing into ``GroupNode`` subgraphs; and the same storage switch
     (``Workflow.storage_enabled``).
     """
     diffs: list[str] = []
@@ -108,12 +139,15 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
 
     for label in n1:
         a, b = g1.nodes[label], g2.nodes[label]
-        if _node_class_path(a) != _node_class_path(b):
-            diffs.append(
-                f"{label}: class {_node_class_path(a)} != {_node_class_path(b)}"
-            )
+        # Not the Python class: a class defined by a workflow file is made anew
+        # by each loader, and its module path is what the hash and document hold.
+        if a.module_path != b.module_path:
+            diffs.append(f"{label}: class {a.module_path} != {b.module_path}")
+        ia, ib = getattr(a, "isolate", False), getattr(b, "isolate", False)
+        if ia != ib:
+            diffs.append(f"{label}: isolate {ia} != {ib}")
         va, vb = _input_values(a), _input_values(b)
-        if va != vb or _exact(va) != _exact(vb):
+        if _differences(va, vb):
             diffs.append(f"{label}: input values {va} != {vb}")
         if isinstance(a, GroupNode) and isinstance(b, GroupNode):
             ok, sub = graph_iso(a.subgraph, b.subgraph)
@@ -127,8 +161,32 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
     return (not diffs), diffs
 
 
+def _hashes(graph, prefix: str = "") -> dict[str, str]:
+    """Every node's hash by its label path, recursing into groups."""
+    out = {}
+    for label, node in graph.nodes.items():
+        out[prefix + label] = get_hash(node)
+        if isinstance(node, GroupNode):
+            out.update(_hashes(node.subgraph, f"{prefix}{label}/"))
+    return out
+
+
+def _results(wf) -> dict:
+    """What running *wf* gives, without live executors: every run makes its own,
+    and none (``NotData``) when the node using it was restored from its store."""
+    return {
+        label: {
+            port: value
+            for port, value in outputs.items()
+            if not isinstance(value, Executor)
+            and not (isinstance(value, str) and value == NotData)
+        }
+        for label, outputs in wf.run().items()
+    }
+
+
 # =========================================================================== #
-#  Higher-order (self-edge) corpus member — must be module-level to serialize   #
+#  Nodes of corpus members — module-level so that they serialize               #
 # =========================================================================== #
 
 
@@ -146,6 +204,63 @@ def Evaluate(calculator: Node, x_values: list):
         calculator.inputs.x.value = x
         results.append(calculator.pull())
     return results
+
+
+@as_function_node("y", isolate=True)
+def Isolated(x: float = 0.0) -> float:
+    y = x + 1.0
+    return y
+
+
+@group_node("result")
+def LogicGroup(x: bool = True, y: bool = False):
+    """Inner nodes whose output labels are Python keywords."""
+    wf = Workflow("inner")
+    wf.either = Or(x=x, y=y)
+    wf.both = And(x=wf.either, y=x)
+    wf.neither = Not(x=wf.both)
+    return wf.neither
+
+
+@group_node("items")
+def ItemsGroup(keys: float = 1.0):
+    """Boundary ports named like port-collection attributes."""
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": keys, "x2": 2.0})
+    return wf.collect
+
+
+@group_node("items", "or")
+def KeywordOutputsGroup(x: bool = True, y: bool = False):
+    """Two outputs, labelled like a port-collection attribute and a keyword."""
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": x, "x2": y})
+    wf.either = Or(x=x, y=y)
+    return wf.collect, wf.either
+
+
+@group_node("items", "keys")
+def CollectionOutputsGroup(x: float = 1.0, y: float = 2.0):
+    """Two outputs, labelled like port-collection attributes."""
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": x, "x2": y})
+    wf.add = Add(x=x, y=y)
+    return wf.collect, wf.add
+
+
+@group_node("total")
+def InnerGroup(x: float = 1.0, y: float = 2.0):
+    wf = Workflow("inner")
+    wf.add = Add(x=x, y=y)
+    return wf.add
+
+
+@group_node("total")
+def OuterGroup(x: float = 5.0):
+    wf = Workflow("outer")
+    wf.inner = InnerGroup(x=x, y=10.0)
+    wf.mul = Mul(x=wf.inner, y=3.0)
+    return wf.mul
 
 
 # =========================================================================== #
@@ -196,13 +311,274 @@ def _wf_equal_to_default():
     return wf
 
 
+def _wf_numpy_equal_to_default():
+    """numpy values that compare equal to their port's default ``0``."""
+    wf = Workflow("numpy_equal_to_default")
+    wf.int_scalar = ZeroDefault(x=np.int64(0))
+    wf.float_scalar = ZeroDefault(x=np.float64(0.0))
+    wf.size1_array = ZeroDefault(x=np.array([0]))
+    return wf
+
+
+def _wf_value(value):
+    """A workflow holding *value* on an input whose default is ``None``."""
+
+    def build():
+        wf = Workflow("value")
+        wf.echo = Echo(value=value, k=1.0)
+        return wf
+
+    return build
+
+
+def _wf_explicit_none():
+    """``None`` set on a port whose default is not ``None``."""
+    wf = Workflow("explicit_none")
+    wf.zero = ZeroDefault(x=None)
+    return wf
+
+
+def _wf_keyword_labels():
+    wf = Workflow("keyword_labels")
+    wf.logic = LogicGroup(x=False, y=True)
+    wf.either = Or(x=wf.logic, y=False)
+    wf.tail = Not(x=wf.either)
+    return wf
+
+
+def _wf_collection_labels():
+    wf = Workflow("collection_labels")
+    wf.grp = ItemsGroup(keys=3.0)
+    wf.tail = Echo(value=wf.grp.outputs["items"])
+    return wf
+
+
+def _wf_multi_output_collection_labels():
+    """References to outputs labelled ``items`` and ``keys`` on a node with
+    more than one output, which code spells out in full."""
+    wf = Workflow("multi_output_collection_labels")
+    wf.grp = CollectionOutputsGroup(x=3.0, y=4.0)
+    wf.tail = Echo(value=wf.grp.outputs["items"])
+    wf.double = Mul(x=wf.grp.outputs["keys"], y=2.0)
+    return wf
+
+
+def _wf_multi_output_keyword_labels():
+    """References to outputs labelled ``items`` and ``or`` on a node with more
+    than one output, which code spells out in full."""
+    wf = Workflow("multi_output_keyword_labels")
+    wf.grp = KeywordOutputsGroup(x=False, y=True)
+    wf.tail = Echo(value=wf.grp.outputs["items"])
+    wf.negated = Not(x=wf.grp.outputs["or"])
+    return wf
+
+
+def _wf_nested_group_defaults():
+    """Groups with defaults of their own and overrides at each call site."""
+    wf = Workflow("nested_group_defaults")
+    wf.outer = OuterGroup(x=2.0)
+    wf.default = OuterGroup()
+    return wf
+
+
+def _wf_isolate():
+    wf = Workflow("isolate")
+    wf.iso = Isolated(x=2.0)
+    wf.plain = Linear(x=1.0)
+    wf.plain.isolate = True
+    wf.iso_off = Isolated(x=1.0)
+    wf.iso_off.isolate = False
+    return wf
+
+
+def _wf_port_list():
+    wf = Workflow("port_list")
+    wf.join = JoinValues(items={"p": 1, "q": 2})
+    return wf
+
+
+_FILE_NODE = """
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node("y")
+def Double(x: float = 1.0) -> float:
+    y = 2 * x
+    return y
+
+
+wf = Workflow("file_node")
+wf.double = Double(x=3.0)
+"""
+
+_FILE_DATACLASS_NODE = """
+from dataclasses import dataclass
+
+from aiflow.core import Workflow, as_inp_dataclass_node
+
+
+@as_inp_dataclass_node
+@dataclass
+class Settings:
+    scale: float = 1.0
+
+
+wf = Workflow("file_dataclass_node")
+wf.settings = Settings(scale=2.0)
+"""
+
+_FILE_NODE_USING_IMPORT = """
+from math import sqrt as root
+
+import numpy as np
+
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node("y")
+def Total(x: np.ndarray = None) -> float:
+    y = root(np.sum(x))
+    return y
+
+
+wf = Workflow("file_node_using_import")
+wf.total = Total(x=[1.0, 2.0])
+"""
+
+_FILE_NODE_RESERVED_PORTS = """
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
+
+
+@as_function_node("y")
+def Double(x: float = 1.0) -> float:
+    y = 2 * x
+    return y
+
+
+wf = Workflow("file_node_reserved_ports")
+wf.pool = ThreadPoolExecutor(max_workers=1)
+wf.double = Double(x=3.0, store=True, executor=wf.pool, debug=True)
+"""
+
+
+_FILE_GROUP = """
+from aiflow.core import Workflow, group_node
+from aiflow.core.stdlib.utilities import ListOf, Not
+
+
+@group_node("items")
+def ItemsGroup(keys: float = 1.0):
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": keys, "x2": 2.0})
+    return wf.collect
+
+
+wf = Workflow("file_group")
+wf.grp = ItemsGroup(keys=3.0)
+wf.tail = Not(x=wf.grp.outputs["items"])
+"""
+
+_FILE_GROUP_KEYWORD_LABELS = """
+from aiflow.core import Workflow, group_node
+from aiflow.core.stdlib.utilities import And, Not, Or
+
+
+@group_node("result")
+def LogicGroup(x: bool = True, y: bool = False):
+    wf = Workflow("inner")
+    wf.either = Or(x=x, y=y)
+    wf.both = And(x=wf.either, y=x)
+    wf.neither = Not(x=wf.both)
+    return wf.neither
+
+
+wf = Workflow("file_group_keyword_labels")
+wf.logic = LogicGroup(x=False, y=True)
+"""
+
+
+def _wf_from_code(code):
+    """The workflow a workflow file holding *code* loads to."""
+
+    def build():
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "workflow.py"
+            path.write_text(code)
+            return Workflow.load(path)
+
+    return build
+
+
 CORPUS = {
-    "equal_to_default": _wf_equal_to_default,
     "chain": _wf_chain,
-    "with_group": _wf_group,
-    "multi_out_group": _wf_multi_output_group,
+    "collection_labels": _wf_collection_labels,
+    "equal_to_default": _wf_equal_to_default,
+    "explicit_none": _wf_explicit_none,
+    "file_dataclass_node": _wf_from_code(_FILE_DATACLASS_NODE),
+    "file_group": _wf_from_code(_FILE_GROUP),
+    "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
+    "file_node": _wf_from_code(_FILE_NODE),
+    "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
+    "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
     "higher_order": _wf_higher_order,
+    "isolate": _wf_isolate,
+    "keyword_labels": _wf_keyword_labels,
+    "multi_out_group": _wf_multi_output_group,
+    "multi_output_collection_labels": _wf_multi_output_collection_labels,
+    "multi_output_keyword_labels": _wf_multi_output_keyword_labels,
+    "nested_group_defaults": _wf_nested_group_defaults,
+    "numpy_equal_to_default": _wf_numpy_equal_to_default,
+    "port_list": _wf_port_list,
     "storage_off": _wf_storage_off,
+    "value_inf": _wf_value(float("inf")),
+    "value_nan": _wf_value(float("nan")),
+    "value_ndarray": _wf_value(np.array([[1.5, -2.0], [0.0, 3.0]])),
+    "value_neg_inf": _wf_value(float("-inf")),
+    "value_np_float64": _wf_value(np.float64(1.5)),
+    "value_np_int64": _wf_value(np.int64(3)),
+    "value_path": _wf_value(Path("data") / "input.txt"),
+    "value_tuple": _wf_value((1, 2.5)),
+    "with_group": _wf_group,
+}
+
+FORMATS = ("code", "json")
+
+# Every (entry, format) pair that does not round-trip today, and the rule it
+# breaks.  One pair per line, sorted by entry: delete a line when its pair
+# passes, and a reason when no line uses it any more.
+_REPR = (
+    "a saved value is written as its repr, which the loaded code cannot evaluate (#41)"
+)
+_EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
+_PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
+_KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
+_COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
+_FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
+
+_EXPECTED_FAILURES = {
+    ("explicit_none", "code"): _EXPLICIT_NONE,
+    ("file_group", "code"): _FILE_GROUP_LABEL,
+    ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
+    ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
+    ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
+    ("numpy_equal_to_default", "code"): _REPR,
+    ("value_inf", "code"): _REPR,
+    ("value_nan", "code"): _REPR,
+    ("value_ndarray", "code"): _REPR,
+    ("value_neg_inf", "code"): _REPR,
+    ("value_np_float64", "code"): _REPR,
+    ("value_np_int64", "code"): _REPR,
+    ("value_path", "code"): _PATH_REPR,
+}
+
+# How each reason fails, where it is not a failed comparison (AssertionError):
+# a pair that starts failing in another way no longer counts as expected.
+# Loading code wraps any error raised by the workflow code in a bare Exception.
+_RAISES = {
+    _KEYWORD_LABEL: ValueError,  # the printed code does not parse
+    _PATH_REPR: Exception,
+    _REPR: Exception,
 }
 
 
@@ -211,27 +587,40 @@ CORPUS = {
 # =========================================================================== #
 
 
-class TestRoundtripCorpus(unittest.TestCase):
-    def test_structural_isomorphism(self):
-        """load(save(w)) is graph-isomorphic to w for every corpus workflow."""
-        for name, build in CORPUS.items():
-            with self.subTest(workflow=name):
-                wf = build()
-                with tempfile.TemporaryDirectory() as td:
-                    wf2 = Workflow.load(wf.save(td))
-                ok, diffs = graph_iso(wf._graph, wf2._graph)
-                self.assertTrue(ok, f"{name}: {diffs}")
+def _cases():
+    for name in sorted(CORPUS):
+        for fmt in FORMATS:
+            reason = _EXPECTED_FAILURES.get((name, fmt))
+            raises = _RAISES.get(reason, AssertionError)
+            marks = (
+                [pytest.mark.xfail(strict=True, reason=reason, raises=raises)]
+                if reason
+                else []
+            )
+            yield pytest.param(name, fmt, marks=marks, id=f"{name}-{fmt}")
 
-    def test_semantic_soundness(self):
-        """run(load(save(w))) == run(w) for every corpus workflow."""
-        for name, build in CORPUS.items():
-            with self.subTest(workflow=name):
-                wf = build()
-                original = wf.run()
-                with tempfile.TemporaryDirectory() as td:
-                    wf2 = Workflow.load(wf.save(td))
-                self.assertEqual(wf2.run(), original, f"{name} output mismatch")
 
+@pytest.mark.parametrize("name, fmt", list(_cases()))
+def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
+    """load(save(w)) is graph-isomorphic to w, writes the same document, gives
+    every node the same hash, and runs to the same results, in both formats."""
+    wf = CORPUS[name]()
+    wf2 = Workflow.load(wf.save(tmp_path, format=fmt))
+
+    ok, diffs = graph_iso(wf._graph, wf2._graph)
+    assert ok, diffs
+    assert not _differences(wf2._graph.to_dict(), wf._graph.to_dict())
+    assert _hashes(wf2._graph) == _hashes(wf._graph)
+    original = _results(wf)
+    assert not _differences(_results(wf2), original)
+
+
+def test_every_expected_failure_names_a_corpus_entry_and_format():
+    """A mark left behind for a renamed or removed entry would never run."""
+    assert set(_EXPECTED_FAILURES) <= {(n, f) for n in CORPUS for f in FORMATS}
+
+
+class TestGraphIso(unittest.TestCase):
     def test_iso_helper_detects_difference(self):
         """graph_iso must actually distinguish non-isomorphic graphs."""
         wf_a = _wf_chain()
@@ -243,23 +632,40 @@ class TestRoundtripCorpus(unittest.TestCase):
         self.assertTrue(diffs)
 
 
-@pytest.mark.parametrize(
-    "value",
-    [np.int64(0), np.float64(0.0), np.array([0])],
-    ids=["np_int", "np_float", "size1_array"],
-)
-@pytest.mark.xfail(
-    strict=True,
-    reason="an exported numpy value is its repr, which the exported file cannot "
-    "load: an exported workflow reloads to an equal graph",
-)
-def test_an_exported_numpy_value_that_equals_the_default_reloads_as_itself(value):
-    wf = Workflow("w")
-    wf.n = ZeroDefault(x=value)
-    with tempfile.TemporaryDirectory() as td:
-        wf2 = Workflow.load(wf.save(td))
-    ok, diffs = graph_iso(wf._graph, wf2._graph)
-    assert ok, diffs
+_DIFFERENT_VALUES = [
+    (0, 0.0),
+    (0, False),
+    (0.0, -0.0),
+    (1.0, np.float64(1.0)),
+    ((1, 2), [1, 2]),
+    (np.array([1]), np.array([1.0])),
+    (np.array([1, 2]), np.array([[1, 2]])),
+    (np.array([1, 2]), np.array([1, 3])),
+    ({"a": 1}, {"a": 1.0}),
+]
+_SAME_VALUES = [
+    (float("nan"), float("nan")),
+    (np.array([1.0, float("nan")]), np.array([1.0, float("nan")])),
+    ({"a": [1, (2.0,)]}, {"a": [1, (2.0,)]}),
+]
+
+
+@pytest.mark.parametrize("a, b", _DIFFERENT_VALUES, ids=repr)
+def test_graph_iso_tells_apart_values_that_are_not_the_same_input(a, b):
+    assert not graph_iso(_wf_value(a)()._graph, _wf_value(b)()._graph)[0]
+    assert not graph_iso(_wf_value(b)()._graph, _wf_value(a)()._graph)[0]
+
+
+@pytest.mark.parametrize("a, b", _SAME_VALUES, ids=repr)
+def test_graph_iso_accepts_values_that_are_the_same_input(a, b):
+    assert graph_iso(_wf_value(a)()._graph, _wf_value(b)()._graph) == (True, [])
+
+
+def test_graph_iso_tells_apart_isolate_switches():
+    isolated = _wf_isolate()
+    plain = _wf_isolate()
+    plain.plain.isolate = False
+    assert not graph_iso(isolated._graph, plain._graph)[0]
 
 
 class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):

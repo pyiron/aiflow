@@ -6,6 +6,196 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **Workflows saved as JSON use version 2 of the document.**  It holds tuples,
+  `Path`s, `inf`/`nan`, numpy scalars and small arrays as tagged values, and
+  records each node's output labels, its `isolate` switch and, for a node
+  defined in a script, notebook or workflow file, its definition.  Version 1
+  files and database definitions still load, through
+  `aiflow.core.graph_format.upgrade`; a file written by a newer aiflow is
+  refused.  Loading a file runs the definitions in it, as loading a `.py`
+  workflow does.  `graph_format.graph_from_dict` takes only the document, not a class.
+- **`Graph.load` applies its `force_module_reload` argument**, which it used to
+  ignore, and a saved JSON workflow no longer carries the setting.
+- **`Graph.save` raises `aiflow.core.values.UnsavableValue`**, a `ValueError`
+  that names `node.port`, for a value it can't save, instead of listing the
+  ports it would omit.  `Graph.to_dict` and `GroupNode.to_dict` raise it too;
+  the database still stores such a group without the value.
+- **Workflow code loads as a real module, and must define exactly one
+  module-level `Workflow` or `Graph`**, under any name (the GUI's file browser
+  still opens only files that name it `wf`, `graph`, `workflow` or `g` as
+  workflows).  `Graph.load_from_code`,
+  `workflow_code_to_graph` and the GUI used to pick the variable named `wf`,
+  `graph`, `workflow` or `g`; code with no module-level graph, or several, is now
+  refused, naming what it defines.  The code no longer runs with names it didn't
+  import (`Node`, `group_node`, …), nor with an added `from __future__ import
+  annotations`: an annotation that names something undefined fails, as it does
+  when the file is run.  `workflow_code_to_graph` and `workflow_code_to_graph_and_run` also take a
+  path, and their `force_module_reload` is keyword-only.
+- **`force_module_reload` of `Graph.load_from_code` and `workflow_code_to_graph`
+  applies to the node modules the workflow imports** and is the loaded graph's
+  setting; without it, `PYIRONFLOW_RELOAD_MODULES` decides, as for imported
+  nodes.  aiflow itself is never reloaded.
+- **Hashes of dataclass nodes defined in a loaded workflow file change**: they
+  report the module `__main__`, like the same file run as a script, instead of
+  `builtins`, so their cached results are not found.  So do those of function
+  nodes whose `return` the loader labelled in its own way (`output_1` for an
+  unnamed value among named ones); a `return` with no name at all now needs
+  explicit output labels, as everywhere else.
+- **`get_node_from_path` no longer takes the path of a `.py` file**; that never
+  worked (it raised `TypeError`).  Such a path gives `None` with a logged error,
+  like any failed import.
+- **The compact benchmark canvas is two files**: the expandable group moved from
+  `evals/workflows/workflow_agent_benchmark_compact.py` (`wf_group`) to
+  `workflow_agent_benchmark_group.py`.
+- **Port types are resolved against the module that defines the node**
+  (`aiflow.core.ports.resolve_port_types`), once per node class.  Under
+  `from __future__ import annotations` a port annotated `np.ndarray`, `Atoms`
+  or any other name the module imports used to keep the string and went
+  unchecked; it now gets the real type, so values on it are type checked and
+  the GUI shows the type the code names.  `from __future__ import annotations`
+  makes no difference to a node any more.  A name the module can't resolve
+  (imported only under `TYPE_CHECKING`) stays a string, unchecked, and warns,
+  naming the node and the port.
+- **A node library registers itself with an entry point in
+  `aiflow.node_libraries` that names its package** (`my_nodes = "my_nodes"`
+  in the `[project.entry-points."aiflow.node_libraries"]` table of its
+  `pyproject.toml`).  aiflow locates the package without importing it and
+  reads no description from it; an entry point of the old form
+  (`my_nodes.plugin:library`) still finds the package `my_nodes`, but what
+  it names is never loaded.
+- **`allow_remote_source_exec` is removed, and aiflow no longer runs a
+  server's node source in place.**  A sim-atlas node that is not installed
+  shows its install hint (`pip install …` / `conda install …`, from the
+  server's record) in a dialog, and, with a `custom_nodes` package set,
+  **Use locally**: after consent for that node its source is saved into
+  `<custom_nodes>.atlas.<module>` and imported from there
+  (`NodeDiscovery.use_locally`), so it saves, reloads and hashes like any
+  other node.  The workflow assistant's `add_node` names the install hint
+  instead.  The setting in an old config file is ignored.
+- **The GUI's `nodes_path` and `node_catalog_url` settings are replaced by
+  the `discovery` settings** (Settings → Node libraries: library modules, one
+  per line; sim-atlas servers, one per line; the `custom_nodes` package).  An
+  old config file is migrated once, when the GUI starts: the catalog URL
+  becomes the only server, and a node folder that is an installed package
+  becomes `custom_nodes`.  The catalog client no longer reads the
+  `SIM_ATLAS_API_URL` environment variable.
+- **`PyironFlow(nodes_path=)`, `PyironFlowWidget(nodes_path=)`,
+  `WorkflowHost(nodes_path=)` and `AssistantHost.nodes_path` are removed.**
+- **Node folders must be installed as packages.**  aiflow no longer adds a
+  node folder's parent to `sys.path`; install the folder with
+  `pip install -e <folder>` and name its module under Settings → Node
+  libraries.  The GUI log says which folder an old config named.
+- **The workflow assistant reads node libraries through `aiflow.discovery`.**
+  It reads every discovered library (installed plugins, and the libraries of
+  the `discovery` settings), not one taken from `nodes_path` or the first
+  plugin.  `NODE_INDEX.md` lists their installed nodes, with typed ports but
+  no default values, and says which modules cannot be imported; `search_node_library` searches them
+  and any configured sim-atlas servers, marking nodes that are not installed.
+  A library's guide, description and example import no longer reach the
+  prompts.  `create_node_in_library` writes only into the `custom_nodes`
+  package, and says so when none is set; `library_prompt_values` takes a list
+  of `aiflow.discovery.NodeLibrary`, and `AssistantSession` and
+  `GraphToolContext` take a `discovery` instead of reading `nodes_path`.  The
+  `ai` extra now includes the `discovery` extra.
+- **The validation ladder runs a workflow file as `__main__`**, and its child
+  process has not even the file's folder on `sys.path`, so
+  the nodes a workflow file defines are saved by their source and a workflow
+  that passes the round-trip tier reloads anywhere.  A workflow that imports a
+  module beside it now fails to construct, a node that relied on a helper
+  defined beside it in the file fails the round trip, and an
+  `if __name__ == "__main__":` block in the file now runs (the prompts forbid
+  it).
+- **Benchmark results from before do not carry over.**  The benchmark hands
+  the aiflow arm what the shipped assistant gets: the new `NODE_INDEX.md`, no
+  library guide (`guides_sha256` covers the aiflow guides only), and the new
+  ladder, recorded as `RunCondition.ladder_version`.  `arm_setup.NODE_GUIDE`,
+  `GUIDES_DIR` and `EXAMPLE_IMPORT` are gone.
+- **aiflow requires Python ≥ 3.12.**  sim-atlas, which the `discovery` and
+  `gui` extras install, already did.
+- **sim-atlas 0.20, with aiflow's own parser.**  The `discovery` extra installs
+  `sim-atlas`, `sim-atlas-toolkit` and `sim-atlas-models` 0.20.  sim-atlas-toolkit
+  no longer ships a parser for aiflow nodes; aiflow ships its own,
+  `aiflow.discovery.parser.AiflowParser`, registered as the `aiflow` entry point
+  of `sim_atlas_toolkit.parsers`, so sim-atlas no longer imports aiflow.  An
+  editable install from before this change must be reinstalled
+  (`pip install -e .`) for sim-atlas to find the parser.
+- **Node indexing moved into a new package, `aiflow.discovery`.**
+  `aiflow.gui.sim_atlas_index` is now `aiflow.discovery.index`,
+  `aiflow.gui.node_sources` is `aiflow.discovery.sources` and
+  `aiflow.gui.node_catalog_client` is `aiflow.discovery.catalog_client`; the
+  old paths are gone.  sim-atlas moved from the `gui` extra into a new
+  `discovery` extra, which `gui` includes, so `pip install "aiflow[gui]"`
+  still installs it.
+- **`aiflow_evals` is split into modules with one responsibility each.**
+  `workflow_bench` is now only the command line (`python -m
+  aiflow_evals.workflow_bench` is unchanged); what it held moved to
+  `task_suite`, `arm_setup`, `condition` (the run-directory layout:
+  `default_workdir`, `task_dirname`, `slugify`, `MANIFEST_NAME`), `ladder`,
+  `runner`, `outcomes`, `chat_logs`, `aggregate` and `writeup`, and it no
+  longer re-exports names from `aiflow.ai.validation` and
+  `aiflow.ai.node_library`.  `aiflow_evals.nodes` is a package (`setup`,
+  `agent`, `report`, `suite`) whose nodes delegate to those modules and to
+  `plots` / `plot_style`; the public nodes are still importable from
+  `aiflow_evals.nodes`, `_BenchmarkSuiteCore` from `aiflow_evals.nodes.suite`,
+  and `warn_if_the_harness_never_ran` moved to `aggregate`.  Every node's
+  module path changed, so cached benchmark results computed by these nodes are
+  not reused.  `ValidateWorkflow` returns one `verdict` (a `Verdict`
+  dataclass node, which splits it into the former twelve ports) instead of
+  twelve outputs.
+- **The benchmark runs the assistant's loop through any harness.**  The evals
+  (`aiflow-evals`) no longer drive the `claude` CLI: `WorkflowAgent` opens a
+  session of the harness named by the new `harness` port (`--harness` on the
+  command line, default `claude`) and runs `aiflow.ai.loop.run_loop`, the aiflow
+  arm with the assistant's own `assistant` prompt set and the scratch arm with
+  `aiflow_evals/prompts/scratch/`.  `model` is free text on every node and on
+  the command line (`--model openai:gpt-5` with `--harness deepagents`); the
+  `model_other` ports are gone, and `BENCHMARK_GRID_LABELS` sweeps `model`.
+  `GenerateWorkflow`, `RepairWorkflow`, `VaryWorkflow`, `OptimizeWorkflow`, the
+  benchmark's own aiflow-arm prompts, `RUN_CONFIG_KEYS`, `run_config_tag`,
+  `write_freeze_manifest` and `update_freeze_manifest_model_id` are gone.  A
+  run is identified by `aiflow_evals.condition.RunCondition` (harness and
+  version, model, effort, prompt-set digests, digests of the guides, of the
+  text added to each task and of the library, file access, budgets and
+  switches): its tag names the run directory
+  (`<harness>-<model>_<digest>`) and its `freeze_manifest.json` is written
+  beside every result.  Result columns: `harness` is new, `model_id_actual` is
+  `model_id`, `*_tokens_cache_created` is `*_tokens_cache_write`, and cost and
+  cache-token columns are empty when the harness cannot report them;
+  `optimize_attempted` is set only when the optimization turn ran (the loop
+  skips it for a workflow without C1/C2 violations).  A scored task's result
+  contract, and for the aiflow arm the pointer to `POTENTIALS.md`, are appended
+  to the task text.  Chat logs
+  are one `chat_<kind>_<n>.jsonl` of neutral events per turn.  The work
+  directory defaults to `bench_runs` under aiflow's AI storage instead of the
+  current directory, `--budget-usd` and `--agent-timeout` set the per-turn
+  limits, a generation turn that times out is no longer retried, and the
+  manifest no longer records the digest of `SummarizeBenchmark`'s prompt (it
+  describes the run, not a report written later).  Results of earlier runs are
+  not reused (`OUTCOME_SCHEMA` 2).
+- **The workflow assistant runs on the harnesses.**  `AssistantSession` (the
+  GUI's AI panel and `WorkflowHost`) opens the harness named in the new
+  `AssistantConfig.harness` setting (`"claude"`, the default, or `"deepagents"`)
+  and runs `aiflow.ai.loop.run_loop` with the `assistant` prompt set; the
+  panel's engine list is the installed harnesses.  The setting replaces
+  `AssistantConfig.backend`: a settings file with `"backend"` (or a harness that
+  is not installed) loads with the default harness, and keeps its model only if
+  it was chosen for that harness.  `available_models(harness_name)` and
+  `check_model(config)` answer for the configured harness.  The
+  OpenAI-compatible endpoint and key now serve the `deepagents` harness's
+  `openai:` models; the stored key keeps its slot.  Removed:
+  `workflow_assistant.Backend`, `Reply`, `ClaudeCodeBackend`, `OpenAIBackend`,
+  `make_backend`, `run_assistant`, `CLAUDE_MODELS` (a harness lists its
+  own, `Harness.models()`), the `refresh` argument of `available_models`,
+  `describe_stream_event` and
+  `progress_listener` (re-exports), the `ASSISTANT_*_PROMPT` and
+  `OPENAI_SYSTEM_PROMPT` constants, `settings.BACKENDS`,
+  `graph_tools.openai_tool_schema`, `GraphToolContext.applied_code`, and the
+  modules `aiflow.ai.tool_bridge` and `aiflow.ai.mcp_graph_server` (graph
+  tools reach the agent through the harness).  `AssistantResult` reports
+  `usage` instead of `cost_usd`, `text` and `attempts`, and a run whose agent
+  wrote no file ends with stage `"no_file"` (was `"no_code"`).  The `ai` extra no longer installs `openai`,
+  `mcp` or `anyio`.  Re-install aiflow (`pip install -e ".[all]"`) so the GUI
+  finds the harnesses' entry points.
 - **The graph save format is one versioned document, written and read in one
   place.**  `Graph.to_dict()` / `Graph.from_dict()` and `GroupNode.to_dict()` /
   `GroupNode.from_dict()` replace `__getstate__` / `__setstate__` as the way to
@@ -73,8 +263,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   differently; old rows and files in `~/pyiron_core_data/.storage` are no
   longer found and can be deleted.  Data and config locations are unchanged.
 - Generated workflow code imports `from aiflow.core`.
-- The node-library entry-point group is `aiflow.node_libraries`; plugins
-  registered under `pyiron_ai.node_libraries` are still found.
+- The node-library entry-point group is `aiflow.node_libraries`.
 - `SubgraphExecutorNode` and `aiflow.core.subgraph_executor` are removed.  They
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
@@ -297,6 +486,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The Deep Agents harness suggests the models its OpenAI-compatible
+  endpoint lists.**  The GUI asks `/models` (5 s, no retries) with the stored
+  `OPENAI_API_KEY`; without a key or an answer it suggests the default
+  endpoint's model and the Anthropic ones as before.
+- **The GUI warns when a workflow's name differs from its file name.**  Opening
+  or restoring `<name>.py` whose `Workflow("...")` is not `<name>` logs a
+  warning, since the workflow would be saved and restored under another name.
+- **`aiflow.discovery.NodeDiscovery`: one interface to installed, configured
+  and remote node libraries.**  It lists the installed plugins (an entry point
+  in `aiflow.node_libraries` whose value names the package), the libraries and
+  sim-atlas servers listed in the new `discovery` section of
+  `~/.pyiron_aiflow_config.json` (`libraries`, `servers`, `custom_nodes`;
+  `DiscoveryConfig`), and the `custom_nodes` package, the one place it writes
+  node modules to.  Libraries are found without importing them; a broken
+  library or server shows up in `problems()` instead of raising.  Nothing uses
+  it yet.
 - **One generate → validate → repair loop above the harness interface.**
   `aiflow.ai.loop.run_loop` drives a harness `Session` through generate,
   repair, an optional layout optimization and follow-up requests for one
@@ -323,6 +528,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   endpoint and `OPENAI_API_KEY`, or `options["base_url"]`).  Every file
   operation goes through `Policy.check`; it has no tool that executes code and
   no subagents.  Nothing uses it yet.
+- **A Claude Agent SDK harness.**  The `ai` extra now installs
+  `claude-agent-sdk`, and with it the `claude` harness: Claude Code with its
+  file tools (`Read`, `Grep`, `Glob`, `Write`, `Edit`) and the graph tools,
+  served in-process; no `Bash`.  Every tool call passes a hook that sends file
+  operations through `Policy.check`, and an isolated session
+  (`Policy(isolated=True)`) loads none of the user's settings, `CLAUDE.md`,
+  auto-memory or hooks.  It authenticates as Claude Code does: an Anthropic
+  key, a provider setup, or the CLI's own login.  Nothing uses it yet.
 - **The assistant without Jupyter.**  `aiflow.ai` exports `AssistantHost`,
   the protocol of what the workflow assistant edits (a graph, where it is
   saved and loaded, how the user is asked to confirm); `WorkflowHost`, a host
@@ -391,6 +604,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ReadJSON` and `WriteJSON`.
 
 ### Removed
+- `aiflow.ai.node_library`, and what `aiflow.ai` exported from it:
+  `aiflow.ai.NodeLibrary`, `aiflow.ai.ENTRY_POINT_GROUP` and
+  `aiflow.ai.registered_libraries`.  Node libraries are found through
+  `aiflow.discovery` (`NodeDiscovery`, `get_discovery`).  The pre-aiflow
+  entry-point group `pyiron_ai.node_libraries` is no longer read.
+- `aiflow.ai.claude_cli`, the `claude -p` driver (`run_claude_code`,
+  `ClaudeRun`, `claude_bin`, `AGENT_TOOLS`, `ISOLATION_ARGS`, …) and the
+  `AIFLOW_CLAUDE_BIN` variable it read: the assistant and the benchmark run on
+  the harnesses (`aiflow.ai.harness`).
 - Unused code: `Workflow.get_node_groups`, `GroupNode.get_input_port`,
   `get_output_port` and `as_subgraph`, `Port.set_input_value`, `Node._get_value`,
   `EmptyListField`, the `DataNumber` and `OptionalDataNumber` aliases (use
@@ -421,6 +643,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **The GUI's Nodes section lists node libraries from `aiflow.discovery`.**
+  It shows one entry per library (installed plugins, the configured
+  libraries and the `custom_nodes` package), with its modules nested by
+  package, instead of the folder tree of `nodes_path`; the sidebar search
+  goes through `NodeDiscovery.search`, so it asks the `discovery` settings'
+  servers.  Node files can be created, edited, renamed and deleted only in the
+  `custom_nodes` package; a module of an installed library opens read-only.
+  `NodeDiscovery.search` takes `case_sensitive`, and its entries carry
+  `availability`, `availability_detail` and, for nodes only a server holds,
+  the `source` it returned.
 - **Sweep cells are cached without a database too.**  A `Map`, `Reduce` or
   loop whose template has `store=True` stores and restores each cell in the
   run's store, a `storage_path` directory or the data directory included, not
@@ -466,6 +698,63 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **The assistant's `load_workflow` reads only workflow files.**  A name is
+  looked up in the workflow directories (the workflow path and the extra ones,
+  as `list_saved_workflows` lists them) and loads only if the file resolves to
+  somewhere inside them: `../x.py` and absolute paths elsewhere are no longer
+  found, in the GUI and in the headless host.  When nothing loads, the tool
+  now says so instead of reporting the old canvas as loaded.
+- A node defined in a script, notebook or workflow file saves to JSON and loads
+  as the node it was, not as a placeholder that can't run.  Saving warns when
+  its definition uses a name that is neither defined in it nor imported.
+- Exported code keeps the output labels of a node made by calling
+  `as_function_node(...)` on a function, and imports names under their alias.
+- A node's `isolate` switch is saved to JSON, and a workflow with a group fed by
+  another node, or a nested group left at its defaults, can be saved to JSON.
+- **Nodes defined in a workflow file accept `store=`, `executor=` and `debug=`**
+  after the file is loaded, like imported ones (#81), and dataclass nodes defined
+  there can be copied and pickled, unless a port holds an instance of the
+  dataclass.
+- **`Graph.load_from_code(force_module_reload=True)` picks up changed node
+  modules**; it used to reload `aiflow.core` instead (#108).
+- **`get_node_from_path` fails cleanly on a `.py` path** (#85).
+- **Deleting a chat can no longer remove every assistant session.**  The
+  session directory named in a saved chat is deleted only if it is a direct
+  child of `AI_STORAGE/sessions`; the sessions root itself and paths below a
+  session are left alone.
+- **Running workflow code from the GUI loads it the way opening it does.**  The
+  run action (`workflow_code_to_graph_and_run`) had its own copy of the loading
+  steps, which had drifted: it gave no lazy annotations (an annotation not
+  defined yet raised `NameError`), set no description from the module
+  docstring, and in indented code inferred other output labels (so the node
+  hashed differently) and built nodes that could not be copied.  It now loads
+  through `workflow_code_to_graph` and then runs the graph (#82).
+- **A sweep cell run on a queue keeps who ran it, when, and for how long.**  A
+  cell never goes through `Node.run` on the client, so its check-point and
+  completed rows had no user, start time or cpu time.  The cell is now stamped
+  when it is submitted, and when it is collected it takes the user and start
+  time from its check-point row and the job's runtime from the executor's cache
+  directory (`remote_cache.stamp_submission`, `carry_over_provenance`).
+- **A node restored from the database runs with its stored literal inputs.**
+  `restore_node_from_database` put the stored value back into an input port
+  that stayed not ready, so the GUI showed `temperature = 300.0` while the node
+  ran with the port's default (`None` for a parameter without one).  The
+  restored port is now ready; the hash is unchanged.
+- **Saving a workflow as code keeps a `@group_node` signature's defaults.**  The
+  regenerated factory used to list every parameter without its default, because
+  the hash flag the exporter read is cleared on ports still at their default.  The
+  group now records the signature's defaults (`factory_defaults` in its saved and
+  transported state) and the code generator writes them back, so a GUI save no
+  longer turns defaulted parameters into required ones or lets the inner node's
+  default replace the factory's.  Groups saved before this change keep the old
+  output.
+- The catalog client fetches a node by id from `GET /nodes/{id}`, the route
+  sim-atlas servers have, instead of `artifacts/{id}`, and keeps a record's
+  `packages` and `source_url`.
+- **`ForkExecutor` no longer imports torch on every fork.**  It capped torch's
+  threads before forking by importing torch, which cost seconds per fork
+  wherever torch is installed; the cap now applies only when torch is already
+  loaded.
 - **Comparing a user value never raises.**  A port value, default or factory
   argument whose `==` has no truth value (a numpy array of several elements, a
   DataFrame) made `get_hash` fail (so the node got no cache key), made building a

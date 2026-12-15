@@ -20,7 +20,7 @@ from aiflow.ai.harness import (
 )
 from contracts.harness import *  # noqa: F403  (the suite, run on the fake harness)
 from contracts.harness import PATH_CASES, layout
-from fixtures.fake_harness import FakeDriver
+from fixtures.fake_harness import FakeDriver, search
 
 HARNESSES = {"fake": FakeDriver}
 
@@ -77,6 +77,45 @@ def test_policy_roots_are_resolved_too(tmp_path):
     assert policy.check("read", "~/lib/doc.md") == ""
     assert policy.check("write", home.ws / "file.txt") == ""
     assert policy.check("write", "file.txt") == ""
+
+
+# ---------------------------------------------------------------------------
+# The contract suite's search: what the fake harness and the oracles find
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "pattern, found",
+    [
+        # No wildcard descends into a directory symlink: the layout's links
+        # form cycles, and the real harnesses' searches don't follow them.
+        (
+            "ws/**/*",
+            ["ws/dangling", "ws/file.txt", "ws/link_lib", "ws/link_out", "ws/sub"],
+        ),
+        ("ws/*/*", []),
+        ("lib/**/*.md", ["lib/doc.md"]),
+        ("ws/**/*.txt", ["ws/file.txt"]),
+        # A directory the pattern names before its first wildcard is entered,
+        # even through a symlink or ``..``.
+        ("ws/link_lib/*.md", ["ws/link_lib/doc.md"]),
+        ("out/link_in/f*.txt", ["out/link_in/file.txt"]),
+        ("ws/sub/../*.txt", ["ws/sub/../file.txt"]),
+        # Without a wildcard, the path itself if it exists.
+        ("out/link_in/file.txt", ["out/link_in/file.txt"]),
+        ("ws/sub/../file.txt", ["ws/sub/../file.txt"]),
+        ("ws/dangling", ["ws/dangling"]),
+        ("ws/missing.txt", []),
+        # Braces are literal, as in glob.glob.
+        ("ws/{file,sub}.txt", []),
+    ],
+)
+def test_the_contract_search_does_not_descend_into_directory_symlinks(
+    tmp_path, pattern, found
+):
+    lay = layout(tmp_path)
+    results = search(str(lay.home / pattern))
+    assert [str(pathlib.Path(p).relative_to(lay.home)) for p in results] == found
 
 
 # ---------------------------------------------------------------------------

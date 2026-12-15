@@ -12,18 +12,26 @@ Public API
     as_inp_dataclass_node   Decorator: dataclass → input  Node class
     as_out_dataclass_node   Decorator: dataclass → output Node class
     as_macro_node           Placeholder passthrough decorator
-    get_node_from_path      Import a node class from a dotted path or .py file
+    get_node_from_path      Import a node class from a dotted path
     run_closure_with_input  Execute a partially-wired node with extra kwargs
 """
 
 from __future__ import annotations
+import __future__
 
 import ast
 import copy
+import dataclasses
+import hashlib
 import importlib
 import inspect
+import itertools
+import linecache
 import logging
+import os
+import sys
 import textwrap
+import types
 import weakref
 from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any
@@ -38,6 +46,7 @@ from .ports import (
     declared_port_list,
     get_port_list,
     is_port_list_port,
+    resolve_port_types,
     resolve_port_value,
     values_equal,
 )
@@ -68,19 +77,28 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
+def reload_requested(force_module_reload: bool | None) -> bool:
+    """Whether node modules are reloaded: *force_module_reload*, or the
+    ``PYIRONFLOW_RELOAD_MODULES`` environment variable when it is ``None``."""
+    if force_module_reload is not None:
+        return force_module_reload
+    return os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
+
+
 def get_node_from_path(
     import_path: str,
     log=None,
     graph=None,
     debug: bool = False,
 ) -> Node | None:
-    """Import and instantiate a node from a dotted path or ``.py`` file.
+    """Import and instantiate a node from a dotted path.
+
+    Returns ``None``, with the error logged, when the import fails.
 
     Parameters
     ----------
     import_path:
-        Dotted module path (``pkg.sub.ClassName``), a plain module name,
-        or a filesystem path to a ``.py`` file.
+        Dotted module path (``pkg.sub.ClassName``) or a plain module name.
     log:
         Optional logger with an ``append_stderr`` method.
     graph:
@@ -89,33 +107,8 @@ def get_node_from_path(
         When ``True``, print debug information to *stdout* in addition to
         emitting a :mod:`logging` DEBUG record.
     """
-    import importlib.util
-    import os
-    import sys
+    force_reload = reload_requested(getattr(graph, "force_module_reload", None))
 
-    # ── Determine reload policy ───────────────────────────────────────────
-    if graph is not None and getattr(graph, "force_module_reload", None) is not None:
-        force_reload = graph.force_module_reload
-    else:
-        force_reload = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
-
-    # ── Case 1: filesystem .py file ───────────────────────────────────────
-    if os.path.isfile(import_path) and import_path.endswith(".py"):
-        module_name = os.path.splitext(os.path.basename(import_path))[0]
-        spec = importlib.util.spec_from_file_location(module_name, import_path)
-        if spec is None or spec.loader is None:
-            _log_error(log, f"Cannot create module spec for: {import_path}")
-            return None
-        module = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(module)  # type: ignore[union-attr]
-        except Exception as exc:
-            _log_error(log, f"Error loading module from {import_path}: {exc}")
-            return None
-        node = module()
-        return as_function_node(node.outputs.keys())(node._func)()
-
-    # ── Case 2: dotted path or plain module name ──────────────────────────
     module_path, _, attr_name = import_path.rpartition(".")
 
     if debug:
@@ -177,6 +170,91 @@ def _log_error(log, message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Running code as a module
+# ---------------------------------------------------------------------------
+
+#: Start of the names of the modules :func:`run_as_module` runs code in.
+_CODE_MODULE = "_aiflow_code_"
+_code_module_numbers = itertools.count()
+#: Marks the namespace of a module :func:`run_as_module` ran.
+_LOADED_CODE = "__aiflow_loaded_code__"
+
+
+def run_as_module(code: str, *, flags: int = 0, **names: Any) -> dict[str, Any]:
+    """Run *code* as a fresh module and return the module's namespace.
+
+    *names* are defined before the code runs; *flags* are compiler flags.
+    The module has a name of its own, so an ``if __name__ == "__main__":``
+    block doesn't run, and leaves ``sys.modules`` once the code has run.  What
+    the code defines reports ``__main__``: its nodes at once
+    (:func:`_claim_for_main`), the rest when it has run (:func:`_move_to_main`).
+    ``linecache`` keeps the code, so ``inspect.getsource`` finds definitions.
+    """
+    filename = f"<aiflow code {hashlib.sha256(code.encode()).hexdigest()[:12]}>"
+    compiled = compile(code, filename, "exec", flags=flags, dont_inherit=True)
+    linecache.cache[filename] = (
+        len(code),
+        None,
+        code.splitlines(keepends=True),
+        filename,
+    )
+    module = types.ModuleType(f"{_CODE_MODULE}{next(_code_module_numbers)}")
+    module.__file__ = filename
+    vars(module).update(names, **{_LOADED_CODE: True})
+    sys.modules[module.__name__] = module
+    try:
+        exec(compiled, vars(module))  # noqa: S102
+    finally:
+        del sys.modules[module.__name__]
+    _move_to_main(vars(module))
+    return vars(module)
+
+
+def _move_to_main(namespace: dict[str, Any]) -> None:
+    """Give the module of *namespace*, and the functions and classes defined in
+    it, the name ``__main__``.
+
+    Values of such classes are hashed and stored with the class's module, so it
+    must be the same each time the code is loaded, and one that can be imported.
+    """
+    loaded_as = namespace["__name__"]
+    namespace["__name__"] = "__main__"  # for classes its functions define later
+    definitions = list(namespace.values())
+    while definitions:
+        definition = definitions.pop()
+        if (
+            isinstance(definition, type | types.FunctionType)
+            and definition.__module__ == loaded_as
+        ):
+            definition.__module__ = "__main__"
+            definitions += vars(definition).values()  # nested classes
+
+
+def _claim_for_main(definition: Any, namespace: dict | None = None) -> bool:
+    """Give the function or class behind a node the module ``__main__`` if no
+    import can reach it, and say so.
+
+    That is code run by :func:`run_as_module`, or by a bare ``exec`` (no
+    module at all).  A workflow file that is loaded then names its nodes, and
+    hashes them, like the same file run as a script.  Every node decorator
+    calls this, after it has read the definition's source: ``inspect`` finds a
+    class through its module.  Code that runs after the module has run (a
+    function of it, called later) reports ``__main__`` already; it is told from
+    the real ``__main__`` by its globals: a function's own, else *namespace*,
+    those of the code that applied the decorator.  A class imported from
+    elsewhere keeps its module.
+    """
+    module = definition.__module__
+    namespace = getattr(definition, "__globals__", namespace) or {}
+    # A bare exec leaves a function no module, and a class "builtins".
+    loaded = module in (None, "builtins") or module.startswith(_CODE_MODULE)
+    if not (loaded or (module == "__main__" and namespace.get(_LOADED_CODE))):
+        return False
+    definition.__module__ = "__main__"
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Source-based node creation helpers
 # ---------------------------------------------------------------------------
 
@@ -190,10 +268,12 @@ def create_node_from_source(
     ``None`` and ``error_reason`` is a human-readable description of what went
     wrong, suitable for inclusion in a ``RuntimeError`` message.
 
-    The source is executed in a namespace that already contains the most
-    commonly needed decorators and base types so that simple ``@as_function_node``
-    and ``@group_node`` snippets work without additional imports inside the
-    source.
+    This is the one way back from a stored definition to a node.  The source
+    runs as a module (:func:`run_as_module`), like a workflow file, but it is
+    only the definition, without the imports of the file it was taken from.  So
+    the names of ``aiflow.core`` and of ``dataclasses`` decorators are defined
+    for it, and its annotations are not evaluated when it runs: one that names
+    something else (``pd.DataFrame``) stays a string.
 
     Parameters
     ----------
@@ -210,38 +290,20 @@ def create_node_from_source(
     (None, reason_string)
         On failure.
     """
+    from aiflow import core
+
     try:
-        import linecache
-
-        from .groups import group_node
-
-        ns: dict = {
-            "__name__": "__main__",
-            "as_function_node": as_function_node,
-            "as_inp_dataclass_node": as_inp_dataclass_node,
-            "as_out_dataclass_node": as_out_dataclass_node,
-            "group_node": group_node,
-            "Node": Node,
-        }
-        # PEP 563: make all annotations lazy strings so that references to
-        # types not present in the exec namespace (e.g. "pd.DataFrame",
-        # "Atoms") do not raise NameError at function-definition time.
-        src = "from __future__ import annotations\n" + source
-
-        # Populate linecache so that inspect.getsource() can find the source
-        # of functions defined by this exec — identical to how IPython makes
-        # notebook-cell source discoverable.  Without this, the @as_function_node
-        # decorator's inference of output port names from return-variable names
-        # silently fails (OSError from inspect.getsource → _captured_source=None
-        # → no labels inferred → ValueError at decoration time).
-        _filename = "<node_source>"
-        _lines = src.splitlines(True)
-        linecache.cache[_filename] = (len(src), None, _lines, _filename)
-
-        exec(compile(src, _filename, "exec"), ns)  # noqa: S102
+        names = {name: getattr(core, name) for name in core.__all__}
+        ns = run_as_module(
+            source,
+            flags=__future__.annotations.compiler_flag,
+            dataclass=dataclass,
+            field=dataclasses.field,
+            **names,
+        )
         cls = ns.get(qualname)
         if cls is None:
-            available = [k for k in ns if not k.startswith("_")]
+            available = [k for k in ns if not k.startswith("_") and k not in names]
             return None, (
                 f"exec succeeded but '{qualname}' was not defined in the namespace "
                 f"(available names: {available})"
@@ -908,6 +970,10 @@ class GroupNode(Node):
         self._factory_source: str | None = None
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
+        # Defaults the factory signature declared, by parameter.  Kept apart from
+        # ``Port._has_explicit_default``, which is cleared on ports still at
+        # their default so the node hash ignores the signature.
+        self._factory_defaults: dict = {}
 
         # exec()'d classes have __module__=None; treat them as __main__ so that
         # the stored module path is consistent with notebook-defined classes
@@ -1514,7 +1580,9 @@ class GroupNode(Node):
     def from_dict(cls, doc: dict) -> "GroupNode":
         """Rebuild a group from :meth:`to_dict`'s document.
 
-        Raises :class:`ValueError` for a document of another format or version.
+        A document of an older version is upgraded.  Raises :class:`ValueError`
+        for another format or a newer version.  Node definitions in the document are executed: load only documents you
+        trust.
         """
         from .graph_format import group_from_dict
 
@@ -1641,6 +1709,7 @@ class FunctionNode(Node):
         RESERVED_PORT_NAMES = {"label"}
 
         sig = inspect.signature(self.func)
+        port_types = resolve_port_types(self.func)
         param_names = set(sig.parameters)
         for name, param in sig.parameters.items():
             # Check for reserved port names
@@ -1653,16 +1722,14 @@ class FunctionNode(Node):
 
             # A PortList parameter becomes a hidden parent port; its labels
             # become the visible input ports.
-            declared = declared_port_list(param)
+            declared = declared_port_list(
+                param.default, port_types.get(name, inspect.Parameter.empty)
+            )
             if declared is not None:
                 self._setup_port_list(name, declared, param_names)
                 continue
 
-            port_type = (
-                param.annotation
-                if param.annotation != inspect.Parameter.empty
-                else None
-            )
+            port_type = port_types.get(name)
             has_default = param.default != inspect.Parameter.empty
             if has_default:
                 self.add_input(
@@ -1678,9 +1745,7 @@ class FunctionNode(Node):
                 self.inputs[name]._value = NotData
                 self.inputs[name].ready = False
 
-        return_type = sig.return_annotation
-        if return_type == inspect.Parameter.empty:
-            return_type = None
+        return_type = port_types.get("return")
 
         labels = output_labels or self._infer_output_labels()
         if labels is None:
@@ -1751,9 +1816,7 @@ class FunctionNode(Node):
 
     def _resolve_port_arg(self, port: Port) -> Any:
         """Return the value to pass to the wrapped function for *port*."""
-        if _is_plain_node_type(port.type) or (
-            isinstance(port.type, str) and port.type == "Node"
-        ):
+        if _is_plain_node_type(port.type):
             val = (
                 port.value.copy()
                 if hasattr(port.value, "copy")
@@ -2031,6 +2094,25 @@ def _is_plain_node_type(typ) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _new_node(module_path: str, source: str | None) -> "Node":
+    """A fresh node of the class at *module_path*, or defined by *source* when
+    no import reaches the class (:func:`_claim_for_main`)."""
+    if source is None:
+        node = get_node_from_path(module_path)
+        if node is None:
+            raise ImportError(f"Cannot reconstruct node from path: {module_path!r}")
+        return node
+    name = module_path.rpartition(".")[2]
+    node, why = create_node_from_source(source, name)
+    if node is None:
+        raise RuntimeError(
+            f"Could not rebuild '{name}' from its own definition: {why}. "
+            "A node written inside a workflow file has to stand on its own — "
+            "check that it does not reach for anything declared beside it."
+        )
+    return node
+
+
 def _reconstruct_function_node(
     module_name: str,
     func_name: str,
@@ -2038,9 +2120,10 @@ def _reconstruct_function_node(
     label: str | None,
     args: list,
     kwargs: dict,
+    source: str | None = None,
 ) -> "Node":
     """Reconstruct a :func:`as_function_node`-produced node during unpickling."""
-    node = get_node_from_path(f"{module_name}.{func_name}")
+    node = _new_node(f"{module_name}.{func_name}", source)
     if label is not None:
         node.label = label
 
@@ -2087,13 +2170,10 @@ def _reconstruct_dataclass_node(
     module_path: str,
     label: str | None,
     kwargs: dict,
+    source: str | None = None,
 ) -> "Node":
     """Reconstruct an :func:`as_inp_dataclass_node`-produced node during unpickling."""
-    node = get_node_from_path(module_path)
-    if node is None:
-        raise ImportError(
-            f"Cannot reconstruct dataclass node from path: {module_path!r}"
-        )
+    node = _new_node(module_path, source)
     if label is not None:
         node.label = label
     for key, val in kwargs.items():
@@ -2111,13 +2191,10 @@ def _reconstruct_dataclass_output_node(
     module_path: str,
     label: str | None,
     kwargs: dict,
+    source: str | None = None,
 ) -> "Node":
     """Reconstruct an :func:`as_out_dataclass_node`-produced node during unpickling."""
-    node = get_node_from_path(module_path)
-    if node is None:
-        raise ImportError(
-            f"Cannot reconstruct dataclass output node from path: {module_path!r}"
-        )
+    node = _new_node(module_path, source)
     if label is not None:
         node.label = label
     for key, val in kwargs.items():
@@ -2172,6 +2249,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
             _captured_source = textwrap.dedent(inspect.getsource(func))
         except (OSError, TypeError):
             pass
+        _rebuild_source = (_captured_source or "") if _claim_for_main(func) else None
 
         if output_label is None:
             try:
@@ -2209,11 +2287,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
                 # that occur when nodes are instantiated after the source cell
                 # has been overwritten or when code was run via exec().
                 self._source = _captured_source
-                self._module_path = (
-                    f"{func.__module__}.{func.__name__}"
-                    if func.__module__
-                    else func.__name__
-                )
+                self._module_path = f"{func.__module__}.{func.__name__}"
 
                 # Handle "name" kwarg as label when 'name' is not an input port
                 if label is None and "name" in kwargs and "name" not in self.inputs:
@@ -2311,6 +2385,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
                         self.label,
                         [],
                         kwargs,
+                        _rebuild_source,
                     ),
                 )
 
@@ -2338,6 +2413,16 @@ def as_function_node(output_label=None, *, isolate: bool = False):
 # ---------------------------------------------------------------------------
 
 
+def _defining_namespace(cls: type) -> dict | None:
+    """The globals of the code that applied a dataclass node decorator to
+    *cls*, if they aren't its module's: a class :func:`_claim_for_main` renamed
+    has no module to look them up in.
+    """
+    namespace = sys._getframe(2).f_globals
+    module = sys.modules.get(cls.__module__)
+    return None if getattr(module, "__dict__", None) is namespace else namespace
+
+
 def as_inp_dataclass_node(cls):
     """Convert a dataclass into a Node with one input port per field and one
     output port ``'output'`` holding the constructed dataclass instance.
@@ -2354,6 +2439,17 @@ def as_inp_dataclass_node(cls):
     """
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
+
+    try:
+        _captured_source = inspect.getsource(cls)
+    except Exception:
+        _captured_source = None
+    _rebuild_source = (
+        (_captured_source or "")
+        if _claim_for_main(cls, sys._getframe(1).f_globals)
+        else None
+    )
+    globalns = _defining_namespace(cls)
 
     # The decorator replaces the module-level name with DataclassInputNode, so
     # instances of the original dataclass can no longer be pickled via the
@@ -2373,6 +2469,8 @@ def as_inp_dataclass_node(cls):
     cls.__reduce__ = _original_cls_reduce
 
     class DataclassInputNode(Node):
+        _defining_globals = globalns
+
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             # Reserved port names that conflict with Node/Workflow internals
             RESERVED_PORT_NAMES = {"label"}
@@ -2387,8 +2485,9 @@ def as_inp_dataclass_node(cls):
                     )
 
             super().__init__(label or cls.__name__)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
-                port_type = field.type if field.type is not MISSING else None
+                port_type = port_types.get(field.name)
                 has_default = field.default is not MISSING
                 default = field.default if has_default else None
                 if getattr(field, "default_factory", MISSING) is not MISSING:
@@ -2408,15 +2507,8 @@ def as_inp_dataclass_node(cls):
                     self.inputs[field.name].ready = False
 
             self.add_output("output", port_type=cls)
-            try:
-                self._source = inspect.getsource(cls)
-            except Exception:
-                self._source = None
-            self._module_path = (
-                f"{cls.__module__}.{cls.__name__}"
-                if hasattr(cls, "__module__")
-                else cls.__name__
-            )
+            self._source = _captured_source
+            self._module_path = f"{cls.__module__}.{cls.__name__}"
             for arg_val, field in zip(pos_args, fields(cls)):
                 self.inputs[field.name].value = arg_val
             for key, val in kwargs.items():
@@ -2473,7 +2565,12 @@ def as_inp_dataclass_node(cls):
                     kwargs[name] = val
             return (
                 _reconstruct_dataclass_node,
-                (f"{cls.__module__}.{cls.__name__}", self.label, kwargs),
+                (
+                    f"{cls.__module__}.{cls.__name__}",
+                    self.label,
+                    kwargs,
+                    _rebuild_source,
+                ),
             )
 
     DataclassInputNode.__name__ = cls.__name__
@@ -2525,27 +2622,36 @@ def as_out_dataclass_node(cls):
         _captured_source = inspect.getsource(cls)
     except Exception:
         _captured_source = None
+    _rebuild_source = (
+        (_captured_source or "")
+        if _claim_for_main(cls, sys._getframe(1).f_globals)
+        else None
+    )
+    globalns = _defining_namespace(cls)
     _dc_pickle_name = cls.__qualname__ + "__dataclass__"
     cls.__qualname__ = _dc_pickle_name
+    cls._is_from_loaded_code = _rebuild_source is not None
     if (_mod := _sys.modules.get(cls.__module__)) is not None:
-        setattr(_mod, _dc_pickle_name, cls)
+        # Loaded code reports __main__ too, but must not replace what the real
+        # __main__ (a notebook, a script) defined under the same name.
+        _registered = getattr(_mod, _dc_pickle_name, cls)
+        if _registered._is_from_loaded_code or not cls._is_from_loaded_code:
+            setattr(_mod, _dc_pickle_name, cls)
 
     class DataclassOutputNode(Node):
         _original_dataclass = cls
         dataclass_type = cls
+        _defining_globals = globalns
 
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             super().__init__(label or cls.__name__)
             self.add_input("input", port_type=cls)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
-                port_type = field.type if field.type is not MISSING else None
+                port_type = port_types.get(field.name)
                 self.add_output(field.name, port_type=port_type)
             self._source = _captured_source
-            self._module_path = (
-                f"{cls.__module__}.{cls.__name__}"
-                if hasattr(cls, "__module__")
-                else cls.__name__
-            )
+            self._module_path = f"{cls.__module__}.{cls.__name__}"
             if pos_args:
                 self.inputs["input"].value = pos_args[0]
             if "input" in kwargs:
@@ -2582,7 +2688,12 @@ def as_out_dataclass_node(cls):
                     kwargs[name] = val
             return (
                 _reconstruct_dataclass_output_node,
-                (f"{cls.__module__}.{cls.__name__}", self.label, kwargs),
+                (
+                    f"{cls.__module__}.{cls.__name__}",
+                    self.label,
+                    kwargs,
+                    _rebuild_source,
+                ),
             )
 
         @classmethod

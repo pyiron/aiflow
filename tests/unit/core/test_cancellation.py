@@ -703,8 +703,11 @@ def test_a_loaded_tensorflow_is_reported_by_name(pretend_tensorflow):
     assert reason is not None and "TensorFlow" in reason
 
 
-def test_the_check_never_imports_what_it_asks_about(monkeypatch):
-    """Asking whether TensorFlow is loaded must not be what loads it.
+def test_forking_never_imports_what_it_asks_about(monkeypatch):
+    """Asking whether TensorFlow is loaded, or whether torch's threads need
+    capping before a fork, must not be what loads it: a library the user's code
+    never loaded has no state a fork could break, and importing torch alone
+    costs seconds per fork.
 
     Guarded with a finder for just the modules in question, so it also catches
     ``importlib.import_module`` and ``find_spec`` — and, unlike patching
@@ -716,14 +719,51 @@ def test_the_check_never_imports_what_it_asks_about(monkeypatch):
     for name in watched:
         monkeypatch.delitem(sys.modules, name, raising=False)
 
+    attempts = []  # in the parent; the child's attempts fail its result
+
     class Refuse(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path=None, target=None):
             if name.partition(".")[0] in watched:
-                raise AssertionError(f"fork_unsafe_reason imported {name!r}")
+                attempts.append(name)
+                raise AssertionError(f"forking imported {name!r}")
             return None
 
     monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
     assert fork_unsafe_reason() is None
+    assert ForkExecutor().submit(_identity, value=1).result() == 1
+    assert attempts == [], f"forking tried to import {attempts}"
+
+
+class _PretendTorch:
+    """Stands in for a loaded torch: keeps an intra-op thread count."""
+
+    def __init__(self, n):
+        self.n = n
+        self.set_calls = []  # a forked child's calls stay in the child
+
+    def get_num_threads(self):
+        return self.n
+
+    def set_num_threads(self, n):
+        self.set_calls.append(n)
+        self.n = n
+
+
+def _torch_threads():
+    return sys.modules["torch"].get_num_threads()
+
+
+def test_a_loaded_torch_forks_with_one_thread_and_keeps_its_own(monkeypatch):
+    """A worker thread holding a lock at fork time leaves that lock held
+    forever in the child, so a loaded torch's pool is capped to one thread for
+    the fork, and the parent gets its own count back.  The cap must be the
+    parent's: capping only in the child is too late, the pool's threads are
+    already gone with their locks."""
+    torch = _PretendTorch(8)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    assert ForkExecutor().submit(_torch_threads).result() == 1
+    assert torch.set_calls == [1, 8]
+    assert torch.get_num_threads() == 8
 
 
 def test_an_explicitly_wired_fork_executor_refuses_rather_than_hangs(

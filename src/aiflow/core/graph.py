@@ -2993,8 +2993,9 @@ class Graph:
     def to_dict(self) -> dict:
         """The graph as a JSON-native, versioned document: the save format.
 
-        See :mod:`aiflow.core.graph_format` for what is written, and what is
-        listed under ``"omitted"`` because JSON cannot hold it.
+        See :mod:`aiflow.core.graph_format` for what is written.  Raises
+        :class:`~aiflow.core.values.UnsavableValue`, naming the port, for a value
+        that cannot be saved.
         """
         from .graph_format import graph_to_dict
 
@@ -3004,11 +3005,15 @@ class Graph:
     def from_dict(cls, doc: dict) -> "Graph":
         """Rebuild a graph from :meth:`to_dict`'s document.
 
-        Raises :class:`ValueError` for a document of another format or version.
+        A document of an older version is upgraded.  Raises :class:`ValueError`
+        for another format or a newer version.  Node definitions in the document
+        are executed: load only documents you trust.
         """
-        from .graph_format import graph_from_dict
+        from .graph_format import load_graph_into
 
-        return graph_from_dict(cls, doc)
+        graph = cls()
+        load_graph_into(graph, doc)
+        return graph
 
     # Transport and in-process copy: see aiflow.core.transport.  Run-context state
     # (store, cancel event, status callback) never travels.
@@ -3034,19 +3039,11 @@ class Graph:
     def save(self, path: str) -> None:
         """Save the graph to a JSON file at *path*.
 
-        Raises :class:`ValueError` when a node holds a value JSON cannot hold
-        (an array, an object): the file would silently lack it.  The ports are
-        named in the message; a workflow saved as ``.py`` keeps what it can.
+        Raises :class:`~aiflow.core.values.UnsavableValue`, naming the port, when
+        a node holds a value that cannot be saved (an object, a large array): the
+        file would silently lack it.
         """
-        from .graph_format import omitted_ports
-
         doc = self.to_dict()
-        lost = omitted_ports(doc)
-        if lost:
-            raise ValueError(
-                f"cannot save the graph as JSON: {', '.join(lost)} hold values JSON "
-                f"cannot hold; set them in code or save the workflow as .py"
-            )
         with open(expand_user_path(path), "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
 
@@ -3054,10 +3051,20 @@ class Graph:
     def load(
         cls, path: str, force_module_reload: bool | None = None, store=None
     ) -> "Graph":
-        """Load a graph from the JSON file at *path*; runs use *store*."""
+        """Load a graph from the JSON file at *path*; runs use *store*.
+
+        Like a ``.py`` workflow, the file can hold node definitions, which are
+        executed to rebuild the nodes: load only files you trust.
+
+        *force_module_reload* applies to the modules the nodes come from, and
+        becomes the graph's own setting.
+        """
+        from .graph_format import load_graph_into
+
         with open(expand_user_path(path), "r", encoding="utf-8") as f:
             doc = json.load(f)
-        graph = cls.from_dict(doc)
+        graph = cls()
+        load_graph_into(graph, doc, force_module_reload=force_module_reload)
         graph.store = store
         return graph
 
@@ -3097,8 +3104,9 @@ class Graph:
         *store*."""
         from .workflow_to_graph import workflow_code_to_graph
 
-        code = expand_user_path(path).read_text(encoding="utf-8")
-        graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
+        graph = workflow_code_to_graph(
+            expand_user_path(path), force_module_reload=force_module_reload
+        )
         graph.store = store
         return graph
 

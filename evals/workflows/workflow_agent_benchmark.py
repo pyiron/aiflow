@@ -1,11 +1,11 @@
 """
 Agentic workflow-generation benchmark — aiflow vs. from scratch
 ===============================================================
-Takes a list of plain-English tasks and has **Claude Code** solve each one
-twice: once as an aiflow workflow, and once as a plain-Python program with the
+Takes a list of plain-English tasks and has an agent solve each one twice:
+once as an aiflow workflow, and once as a plain-Python program with the
 framework taken away.  Both arms then climb the same five-tier validation
-ladder, get the same repair budget and the same model, so the difference between
-the two columns is the effect of aiflow itself.
+ladder, get the same repair budget and the same model, so the difference
+between the two columns is the effect of aiflow itself.
 
 ==== ============ ======================================= =============================
 tier name         aiflow arm                              scratch arm
@@ -17,10 +17,10 @@ tier name         aiflow arm                              scratch arm
 5    roundtrip    ``Workflow.load(wf.save())`` agrees     fresh-process re-run agrees
 ==== ============ ======================================= =============================
 
-The generating agent runs headless (``claude -p``) with Read/Grep/Glob/Write but
-**no Bash**, so it cannot run what it writes.  Every repair is therefore driven
-by this workflow and is explicitly counted — the ``repair_cycles`` column means
-what it says.
+The agent runs in a session of any registered harness (``claude`` by default),
+which gives it file tools but no tool that runs code, so it cannot run what it
+writes.  Every repair is therefore driven by the benchmark and is explicitly
+counted — the ``repair_cycles`` column means what it says.
 
 The loop lives inside the higher-order ``WorkflowAgent`` node, so the outer
 graph stays a DAG and the whole task suite can be swept with
@@ -43,6 +43,7 @@ with every option of the ``workflow_bench --run`` CLI exposed as a port:
     bench = RunBenchmarkSuite(
         tier="atomistic_hard",
         arms="both",            # or just "aiflow" / "scratch"
+        harness="claude",       # or "deepagents", with model="openai:gpt-5"
         model="opus",
         max_repairs=3,
         repeats=5,              # error bars; one repetition has none
@@ -81,7 +82,7 @@ source or watch the sweep progress:
 **One group.**  ``BenchmarkSuite`` is that same canvas folded into a single
 ``@group_node``: every option above is a boundary port, and expanding the node
 puts all twelve inner nodes back on the canvas, so nothing is given up for the
-tidier picture.  ``workflows/workflow_agent_benchmark_compact`` wires it to the
+tidier picture.  ``workflows/workflow_agent_benchmark_group`` wires it to the
 report and the plot — three nodes for the whole experiment.  Unlike
 ``RunBenchmarkSuite`` it has no ``repeats``: one group is one repetition.
 
@@ -106,6 +107,7 @@ attempt, the raw ``chat_*.jsonl`` per agent turn (``save_chat=True``), and the
 # the callers and notebooks that still import them from here.
 from aiflow.core import Workflow
 from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow_evals.aggregate import warn_if_the_harness_never_ran
 from aiflow_evals.nodes import (
     AggregateRepeats,
     ArmTasks,
@@ -113,20 +115,15 @@ from aiflow_evals.nodes import (
     BenchmarkSuite,
     BenchSettings,
     BenchWorkDir,
-    GenerateWorkflow,
     NodeLibraryMirror,
-    OptimizeWorkflow,
     PlotBenchmark,
-    RepairWorkflow,
     RunBenchmarkSuite,
     StackResults,
     SummarizeBenchmark,
     TaskList,
     TaskSuite,
     ValidateWorkflow,
-    VaryWorkflow,
     WorkflowAgent,
-    warn_if_the_harness_never_ran,
 )
 from aiflow_evals.sweeps import IterToDataFrame
 
@@ -138,18 +135,14 @@ __all__ = [
     "BenchmarkSuite",
     "BenchSettings",
     "BenchWorkDir",
-    "GenerateWorkflow",
     "NodeLibraryMirror",
-    "OptimizeWorkflow",
     "PlotBenchmark",
-    "RepairWorkflow",
     "RunBenchmarkSuite",
     "StackResults",
     "SummarizeBenchmark",
     "TaskList",
     "TaskSuite",
     "ValidateWorkflow",
-    "VaryWorkflow",
     "WorkflowAgent",
     "warn_if_the_harness_never_ran",
 ]
@@ -176,6 +169,7 @@ wf.tasks_scratch = ArmTasks(
 )
 
 wf.agent_aiflow = WorkflowAgent(
+    harness=wf.settings.outputs.harness,
     model=wf.settings.outputs.model,
     max_repairs=wf.settings.outputs.max_repairs,
     workdir=wf.workdir,
@@ -191,6 +185,7 @@ wf.agent_aiflow = WorkflowAgent(
 )
 
 wf.agent_scratch = WorkflowAgent(
+    harness=wf.settings.outputs.harness,
     model=wf.settings.outputs.model,
     max_repairs=wf.settings.outputs.max_repairs,
     workdir=wf.workdir,

@@ -26,12 +26,9 @@ mistake when constructing aiflow workflows.  Only write a new
 nothing equivalent exists.
 
 When the workflow assistant runs it seeds `NODE_INDEX.md` next to the workflow:
-a complete catalogue of the configured library, one line per node with its
-import path, input ports and output ports.  Pick nodes from it, and read a
-node's source only once you intend to use it.
-
-A library may ship its own guide to its layout and idioms; your task names it
-when there is one.
+a complete catalogue of the installed nodes of every node library, one line per
+node with its import path, input ports and output ports.  Pick nodes from it,
+and read a node's source only once you intend to use it.
 
 ### The standard library — `aiflow.core.stdlib`
 
@@ -103,14 +100,12 @@ literal into the GUI.  For parameters like `temperature`, `n_steps`, or
   via an edge may omit the annotation.
 - Use `T | None` when `None` is a valid value (`Optional[T]` works too);
   `str | None = None` renders a text input that the user can leave blank.
-- **Do NOT add `from __future__ import annotations`** to any module that
-  contains a `@group_node` factory or a `@as_function_node` with a `: Node`-typed
-  parameter.  That future-import turns every annotation into a plain string at
-  parse time.  A parameter annotated `: Node` (or any Node subclass) becomes the
-  string `"Node"`, which breaks the self-edge injection that `Map` and
-  similar higher-order nodes depend on.  `T | None`, `Optional` and `Literal`
-  resolve correctly without the future import on all supported Python versions —
-  just import `Optional` and `Literal` from `typing` at the top of the module.
+- `from __future__ import annotations` is harmless.  Port types are resolved
+  against the defining module's globals, so `: Node`, `Literal`, `T | None`,
+  `PortList[int]` and classes imported at module level give the same ports with
+  or without it.  A name imported only under `if TYPE_CHECKING:` can't be
+  resolved: its port keeps the type as a string, isn't type checked, and aiflow
+  warns, naming the node and the port.
 - `@group_node` factory parameters follow the same rule — they become the
   outer boundary ports that users see on the canvas.
 
@@ -157,7 +152,6 @@ When a parameter accepts only a fixed set of string values, annotate it with
 validate it:
 
 ```python
-from __future__ import annotations
 from typing import Literal
 from aiflow.core import as_function_node
 
@@ -172,10 +166,6 @@ def InterstitialSite(site_type: Literal['octahedral', 'tetrahedral'] = 'tetrahed
     frac_pos = positions[site_type]
     return frac_pos
 ```
-
-Use `from __future__ import annotations` at the top of the module so the
-annotation is evaluated lazily — this avoids `NameError` when `Literal` is
-referenced before the import is processed in some runtime contexts.
 
 ### Output label inference vs. explicit labels
 
@@ -305,6 +295,9 @@ items: PortList[str]                                  # typed, no ports yet
 wf = Workflow("my_workflow")
 wf.description = "One-paragraph markdown description of what this workflow does."
 ```
+
+Name the workflow after the file it is saved in: `my_workflow.py` contains
+`Workflow("my_workflow")`, in snake_case.
 
 Set `wf.description` to a markdown string immediately after creating the
 workflow.  It is saved as a module-level docstring in the `.py` file, loaded

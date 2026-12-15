@@ -6,6 +6,7 @@ import warnings
 from typing import Any
 
 from aiflow.core import Edge, Graph
+from aiflow.core.graph_format import group_to_dict
 from aiflow.core.identity import (
     format_hash_diff,
     get_hash,
@@ -228,8 +229,8 @@ def store_node_in_database(
                 continue
 
             # Check if this is a "self" connection (node-typed input)
-            is_node_typed = input.type == "Node" or (
-                isinstance(input.type, type) and issubclass(input.type, Node)
+            is_node_typed = isinstance(input.type, type) and issubclass(
+                input.type, Node
             )
 
             if is_node_typed:
@@ -355,7 +356,7 @@ def store_node_in_database(
 
     definition = None
     if isinstance(node, GroupNode):
-        defn_dict = node.to_dict()
+        defn_dict = group_to_dict(node, on_unsavable="omit")
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
         if _provenance_vals:
@@ -588,6 +589,10 @@ def restore_node_from_database(
                 # differently from the row it was read out of.  A stored input
                 # was part of the stored hash, so ``restore`` marks it explicit.
                 port.restore(v)
+                # A port that is not ready hands out its default when the node
+                # runs (Port.value reads through ``ready``), so a restored value
+                # would show in the GUI and then be ignored.
+                port.ready = True
 
     # The stored inputs are the COMPLETE description of what differs from
     # default; any port not present was excluded because value == default.

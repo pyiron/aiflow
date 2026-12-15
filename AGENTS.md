@@ -4,7 +4,7 @@ This file is for any coding agent (Claude Code, Codex, Copilot, Cursor, …)
 and for human contributors.  `CLAUDE.md` only imports it; edit this file.
 
 aiflow is a graph-based workflow engine for scientific computing, with result
-storage, an AI workflow assistant and a Jupyter GUI.  Python ≥ 3.11, pip-only.
+storage, an AI workflow assistant and a Jupyter GUI.  Python ≥ 3.12, pip-only.
 
 ## How to work
 
@@ -52,12 +52,15 @@ One distribution, `aiflow` (`src/aiflow/`):
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
-| `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
+| `discovery` | Node discovery: the local sim-atlas index of node modules, the catalog sources, the sim-atlas HTTP client |
+| `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the assistant session and its hosts |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
 - `evals/` is a separate distribution, `aiflow-evals` (`aiflow_evals`): the
-  evaluation suite for `aiflow.ai`, i.e. the agentic-workflow benchmark (harness,
-  benchmark nodes, and the graphs in `evals/workflows/`).  Its task suite is
+  evaluation suite for `aiflow.ai`, i.e. the agentic-workflow benchmark (task
+  suite, run conditions, the runner on the shared loop, reports, the benchmark
+  as nodes, and the graphs in `evals/workflows/`; `ARCHITECTURE.md` lists its
+  modules).  Its task suite is
   written for `aiflow_nodes`, the node library in its own repository, which
   registers itself with `aiflow.ai` through the `aiflow.node_libraries` entry
   point.
@@ -68,7 +71,8 @@ One distribution, `aiflow` (`src/aiflow/`):
   numpy, h5py (core's HDF5 storage, through which it stores and hashes
   nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The other subpackages have one extra each: `ai`, `database` (the
-  PostgreSQL backend) and `gui` (which includes the other two); a harness in
+  PostgreSQL backend), `discovery` (sim-atlas) and `gui` (which includes the
+  other three); a harness in
   `aiflow.ai.harnesses` that needs more than `ai` has its own (`deepagents`:
   LangChain Deep Agents), which the rest of `aiflow.ai` never loads; `all`
   is `gui` and those harness extras.  Test, lint and docs tooling is the
@@ -183,11 +187,12 @@ python -m pytest tests/unit/core/test_execution.py -v
 
 - Bare `pytest` collects the directories in `testpaths` of `pytest.ini`;
   CI and the pre-push hook name none themselves, so a new test directory
-  needs no other change.  `testpaths` is `tests` (~1,830 tests, ~40 s,
-  ~15 s without `slow`), `docs`, whose ```` ```python ```` blocks are
-  tests (see "Docs"), and `evals/tests` (~230 tests, ~10 s without
-  `slow`).  `pythonpath` puts `src` and `evals/src` first, so the tests
-  import this checkout's `aiflow` and `aiflow_evals`, also from a worktree.
+  needs no other change.  `testpaths` is `tests` (~3,840 tests, ~110 s,
+  ~50 s without `slow`), `docs`, whose ```` ```python ```` blocks are
+  tests (see "Docs"), and `evals/tests` (~280 tests, ~3 s without
+  `slow`); times are with a warm disk.  `pythonpath` puts `src` and
+  `evals/src` first, so the tests import this checkout's `aiflow` and
+  `aiflow_evals`, also from a worktree.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the same tests
   without them; `git push --no-verify` skips it once.  Markers must be
@@ -200,7 +205,8 @@ python -m pytest tests/unit/core/test_execution.py -v
   assistant host) is a suite in `tests/unit/contracts`, written once and run
   by each implementation's own tests; see its `__init__.py`.
 - A package imports only itself and the packages below it (core at the
-  bottom, database and ai on core, gui on all three), and so do its tests, at
+  bottom, database and discovery on core, ai on core and discovery, gui on all
+  four), and so do its tests, at
   any depth; no package imports another's `_private` names.  The table in
   `tests/unit/test_layout.py` is the rule and enforces it.  Helpers in
   `tests/unit/fixtures` and suites in `tests/unit/contracts` count as core

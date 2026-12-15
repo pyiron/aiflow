@@ -1,8 +1,8 @@
 """Creating, renaming and deleting folders inside the workflow roots.
 
 The sidebar used to offer one folder command, ``createNodeDirectory``, on every
-directory it thought was editable.  That command is confined to ``nodes_path``
-and scaffolds an ``__init__.py``, so pressing 📁 on a workflow folder was
+directory it thought was editable.  That command is confined to the custom
+nodes package and scaffolds an ``__init__.py``, so pressing 📁 on a workflow folder was
 refused outright — and would have written a package marker into a directory
 that is not a package had it not been.  ``createWorkflowDirectory`` is the
 workflow half: a plain ``mkdir`` inside the configured workflow roots.
@@ -39,7 +39,6 @@ def widget(tmp_path):
 
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path=str(nodes),
         extra_workflow_paths=[extra],
         wf=wf,
         flow_widget=ReactFlowWidget(),
@@ -51,7 +50,8 @@ def _roots(widget):
     return (
         pathlib.Path(widget.workflow_path),
         widget.extra_workflow_paths[0],
-        pathlib.Path(widget.nodes_path),
+        # A folder beside the workflow root that is no workflow root.
+        pathlib.Path(widget.workflow_path).parent / "nodes",
     )
 
 
@@ -211,7 +211,7 @@ def test_refuses_to_delete_outside_the_allowed_roots(widget, tmp_path):
     widget._dispatch_command("deleteTreeItem", json.dumps({"path": str(outside)}))
 
     assert outside.exists()
-    assert "outside allowed paths" in _errors(widget)
+    assert "refused" in _errors(widget)
 
 
 def test_renames_a_workflow_subdirectory(widget):
@@ -266,11 +266,8 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     gui.debug = False
     gui.force_module_reload = None
     gui.workflow_path = str(widget.workflow_path)
-    gui.nodes_path = str(widget.nodes_path)
     gui.extra_workflow_paths = [str(extra)]
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
-    gui.node_catalog_url = ""
     gui.database_config = DatabaseSettings()
     gui.db = None
     gui.wf_widgets = [widget]
@@ -280,7 +277,6 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
         gui.update_settings(
             ControlSettings(
                 workflow_path=str(widget.workflow_path),
-                nodes_path=str(widget.nodes_path),
                 extra_workflow_paths=[],
             )
         )
@@ -303,11 +299,8 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
     gui.debug = False
     gui.force_module_reload = None
     gui.workflow_path = str(wf_root)
-    gui.nodes_path = str(widget.nodes_path)
     gui.extra_workflow_paths = [str(extra)]
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
-    gui.node_catalog_url = ""
     gui.database_config = DatabaseSettings()
     gui.db = None
     gui.wf_widgets = [widget]
@@ -317,7 +310,6 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
         gui.update_settings(
             ControlSettings(
                 workflow_path=str(wf_root),
-                nodes_path=str(widget.nodes_path),
                 extra_workflow_paths=[str(extra)],
             )
         )
@@ -363,3 +355,20 @@ def test_the_assistant_saves_where_save_does_and_asks_before_overwriting_there(
     ctx = GraphToolContext(widget, confirm=widget.request_confirmation)
     result, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, False)
     assert asked, result
+
+
+def test_the_assistant_loads_from_every_workflow_root_and_from_nowhere_else(widget):
+    """The names ``list_saved_workflows`` gives load, wherever its roots are;
+    a name pointing out of them does not."""
+    _, extra, beside = _roots(widget)
+    beside.mkdir(exist_ok=True)
+    widget.graph.save_as_code(extra / "in_extra.py")
+    widget.graph.save_as_code(beside / "beside.py")
+    before = widget.graph
+
+    widget.load("beside")
+    widget.load(str(beside / "beside.py"))
+    assert widget.graph is before
+
+    widget.load("in_extra")
+    assert widget.graph is not before

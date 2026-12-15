@@ -42,7 +42,8 @@ from aiflow.ai.settings import AssistantConfig
 from aiflow.core import secrets as core_secrets
 from aiflow.core import settings as core_settings
 from aiflow.database.settings import DatabaseConnectError, DatabaseSettings
-from aiflow.gui import node_catalog_client, settings_manager
+from aiflow.discovery import DiscoveryConfig
+from aiflow.gui import settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
 from aiflow.gui.gui import PyironFlow
 from aiflow.gui.gui_config import GUILayout
@@ -90,47 +91,34 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
         self.assertIsInstance(data["gui"]["workflow_path"], str)
 
 
-class TestNodeCatalogUrl(unittest.TestCase):
-    """The catalog URL replaces setting SIM_ATLAS_API_URL by hand."""
+class TestNodeServerUrls(unittest.TestCase):
+    """Each sim-atlas server the panel saves is checked for the two mistakes
+    that make every search come back empty instead of failing."""
 
-    def test_it_survives_a_round_trip(self):
-        settings = ControlSettings(node_catalog_url="https://host/api/v1")
-        restored = ControlSettings.from_dict(settings.to_dict())
-        self.assertEqual(restored.node_catalog_url, "https://host/api/v1")
-
-    def test_a_config_written_before_the_field_existed_reads_as_empty(self):
-        self.assertEqual(ControlSettings.from_dict({}).node_catalog_url, "")
-
-    def test_a_trailing_slash_is_stripped(self):
-        """The client builds "<base>/search"; a kept slash gives "//search"."""
-        restored = ControlSettings.from_dict(
-            {"node_catalog_url": "  https://host/api/v1/  "}
+    @staticmethod
+    def _warnings(*servers):
+        _, warnings_list = validate_settings(
+            ControlSettings(), discovery=DiscoveryConfig(servers=servers)
         )
-        self.assertEqual(restored.node_catalog_url, "https://host/api/v1")
+        return warnings_list
 
     def test_a_url_with_no_scheme_is_warned_about(self):
-        _, warnings_list = validate_settings(
-            ControlSettings(node_catalog_url="host/api/v1")
-        )
-        self.assertTrue(any("http://" in w for w in warnings_list))
+        self.assertTrue(any("http://" in w for w in self._warnings("host/api/v1")))
 
     def test_a_url_with_no_version_prefix_is_warned_about(self):
-        # The mistake that makes every search come back empty instead of
-        # failing, because the base is what endpoints are formed relative to.
-        _, warnings_list = validate_settings(
-            ControlSettings(node_catalog_url="https://host")
-        )
-        self.assertTrue(any("version" in w for w in warnings_list))
+        # The base is what endpoints are formed relative to.
+        self.assertTrue(any("version" in w for w in self._warnings("https://host")))
+
+    def test_each_server_is_checked(self):
+        found = self._warnings("https://good/api/v1", "https://bad")
+        self.assertEqual(len(found), 1)
+        self.assertIn("https://bad", found[0])
 
     def test_a_well_formed_url_is_not_warned_about(self):
-        _, warnings_list = validate_settings(
-            ControlSettings(node_catalog_url="https://host/api/v1")
-        )
-        self.assertEqual(warnings_list, [])
+        self.assertEqual(self._warnings("https://host/api/v1"), [])
 
-    def test_no_url_is_not_warned_about(self):
-        _, warnings_list = validate_settings(ControlSettings())
-        self.assertEqual(warnings_list, [])
+    def test_no_server_is_not_warned_about(self):
+        self.assertEqual(self._warnings(), [])
 
 
 class TestValidation(unittest.TestCase):
@@ -170,8 +158,7 @@ def restart(monkeypatch, register_node_libraries, db_passwords):
 
     No database server is reachable (a configured database is recorded but not
     attached; the password tried is appended to ``db_passwords``), and what
-    ``PyironFlow`` changes in ``os.environ`` and ``sys.path`` is undone
-    afterwards.
+    ``PyironFlow`` changes in ``os.environ`` is undone afterwards.
     """
 
     def no_server(cfg, password):
@@ -180,7 +167,6 @@ def restart(monkeypatch, register_node_libraries, db_passwords):
 
     register_node_libraries()
     monkeypatch.setattr("aiflow.database.settings.connect", no_server)
-    monkeypatch.setattr(sys, "path", list(sys.path))
     with patch.dict(os.environ):
         yield PyironFlow
 
@@ -221,11 +207,8 @@ _CONTROL_FIELDS = (
     "debug",
     "force_module_reload",
     "workflow_path",
-    "nodes_path",
     "extra_workflow_paths",
-    "allow_remote_source_exec",
     "recording_enabled",
-    "node_catalog_url",
 )
 
 
@@ -258,6 +241,20 @@ def _save_layout(gui, layout: GUILayout) -> None:
 
 def _read_layout(gui) -> GUILayout:
     return gui.gui_layout
+
+
+def _save_discovery(gui, cfg: DiscoveryConfig) -> None:
+    """Saved with the other settings, as the panel's Save button does."""
+    settings = gui.get_settings().to_dict()
+    database = gui.database_config
+    settings["database"] = database.to_dict() if database.enabled else None
+    settings["discovery"] = dataclasses.asdict(cfg)
+    _send(gui, "updateSettings", json.dumps(settings))
+
+
+def _read_discovery(gui) -> DiscoveryConfig:
+    """What node discovery reads."""
+    return DiscoveryConfig.load()
 
 
 def _save_assistant(gui, config: AssistantConfig) -> None:
@@ -295,6 +292,7 @@ _SETTINGS = {
     "control": (_save_control, _read_control),
     "database": (_save_database, _read_database),
     "layout": (_save_layout, _read_layout),
+    "discovery": (_save_discovery, _read_discovery),
     "assistant": (_save_assistant, _read_assistant),
     "endpoint": (_save_endpoint, _read_endpoint),
     "secret": (_save_secret, _read_secret),
@@ -307,11 +305,8 @@ def _control(tmp: pathlib.Path, **changes) -> dict:
         "debug": False,
         "force_module_reload": None,
         "workflow_path": str(tmp / "wf"),
-        "nodes_path": str(tmp / "nodes"),
         "extra_workflow_paths": [],
-        "allow_remote_source_exec": False,
         "recording_enabled": True,
-        "node_catalog_url": "",
         **changes,
     }
 
@@ -327,16 +322,22 @@ _VALUES = {
             lambda t: _control(
                 t,
                 workflow_path=str(t / "other_wf"),
-                nodes_path=str(t / "other_nodes"),
                 extra_workflow_paths=[str(t / "extra_a"), str(t / "extra_b")],
             ),
         ),
-        ("remote-exec", lambda t: _control(t, allow_remote_source_exec=True)),
         ("recording-off", lambda t: _control(t, recording_enabled=False)),
+    ],
+    "discovery": [
         (
-            "catalog",
-            lambda t: _control(t, node_catalog_url="https://catalog.example/api/v1"),
+            "all",
+            lambda t: DiscoveryConfig(
+                libraries=("lab_nodes", "more_nodes"),
+                servers=("https://atlas.example/api/v1",),
+                custom_nodes="my_nodes",
+            ),
         ),
+        ("servers-only", lambda t: DiscoveryConfig(servers=("https://a/api/v1",))),
+        ("cleared", lambda t: DiscoveryConfig()),
     ],
     "database": [
         (
@@ -366,10 +367,10 @@ _VALUES = {
     ],
     "assistant": [
         (
-            "openai",
+            "every-field",
             lambda t: AssistantConfig(
-                backend="openai",
-                model="gpt-4o-mini",
+                harness="claude",
+                model="claude-haiku-4-5",
                 mode="edit",
                 verify="constructs",
                 max_repairs=1,
@@ -380,7 +381,7 @@ _VALUES = {
                 optimize=False,
             ),
         ),
-        ("claude-code", lambda t: AssistantConfig(model="opus", max_repairs=7)),
+        ("claude", lambda t: AssistantConfig(model="opus", max_repairs=7)),
     ],
     "endpoint": [
         ("remote", lambda t: "https://llm.example.org/v1"),
@@ -439,27 +440,22 @@ def test_saving_one_setting_keeps_the_others(restart, tmp_path):
 
 
 @pytest.fixture
-def config_path(tmp_path, monkeypatch):
-    """An isolated config file, and ``sys.path`` restored afterwards:
-    ``PyironFlow`` puts the parent of its ``nodes_path`` on it."""
-    monkeypatch.setattr(sys, "path", list(sys.path))
+def config_path():
+    """The test's own config file (``HOME`` is isolated for every test)."""
     return core_settings.config_path()
 
 
-def _unchosen_paths(source) -> tuple[str, str]:
-    """``(workflow_path, nodes_path)`` *source* settles on when the user chose
-    neither.
+def _unchosen_workflow_path(source) -> str:
+    """The workflow path *source* settles on when the user chose none.
 
     The GUI meets an unchosen path in two ways: no config file at all, or a
-    saved one whose paths are empty.
+    saved one whose path is empty.
     """
     if source == "get_default_settings":
-        settings = settings_manager.get_default_settings()
-        return settings.workflow_path, settings.nodes_path
+        return settings_manager.get_default_settings().workflow_path
     if source == "PyironFlow, paths saved empty":
-        core_settings.save_section("gui", {"workflow_path": "", "nodes_path": ""})
-    gui = PyironFlow()
-    return gui.workflow_path, gui.nodes_path
+        core_settings.save_section("gui", {"workflow_path": ""})
+    return PyironFlow().workflow_path
 
 
 SOURCES = [
@@ -470,51 +466,163 @@ SOURCES = [
 
 
 @pytest.mark.parametrize("source", SOURCES)
-def test_the_default_nodes_path_is_the_first_registered_library(
-    source, config_path, tmp_path, register_node_libraries, configured_storage_root
-):
-    from aiflow.ai.node_library import NodeLibrary
-
-    first, second = tmp_path / "first_nodes", tmp_path / "second_nodes"
-    first.mkdir()
-    second.mkdir()
-    register_node_libraries(
-        NodeLibrary(name="first_nodes", root=first),
-        NodeLibrary(name="second_nodes", root=second),
-    )
-
-    workflow_path, nodes_path = _unchosen_paths(source)
-    assert pathlib.Path(nodes_path) == first
-    assert workflow_path == str(configured_storage_root.workflows)
-
-
-@pytest.mark.parametrize("source", SOURCES)
-def test_without_a_registered_library_both_default_paths_are_the_workflow_storage(
-    source, config_path, register_node_libraries, configured_storage_root
+def test_the_default_workflow_path_is_the_workflow_storage(
+    source, config_path, configured_storage_root
 ):
     """As configured when the GUI starts, not when aiflow was imported."""
-    register_node_libraries()
-
-    expected = str(configured_storage_root.workflows)
-    assert _unchosen_paths(source) == (expected, expected)
+    assert _unchosen_workflow_path(source) == str(configured_storage_root.workflows)
 
 
-def test_a_chosen_nodes_path_wins_over_the_registered_library(
-    config_path, tmp_path, register_node_libraries
+# ---------------------------------------------------------------------------
+# The one-time migration of the old node settings
+# ---------------------------------------------------------------------------
+
+WARNED = "is no longer used: install it as a package"
+
+
+@pytest.fixture
+def old_node_folders(tmp_path, monkeypatch, register_node_libraries):
+    """Folders an old config's ``nodes_path`` may name: a registered plugin's
+    root, an installed (importable) package, a copy of that package elsewhere
+    (its name resolves to the installed one, not to it), a plain folder, and
+    the workflow folder the GUI used to save as the default."""
+    import importlib
+    import uuid
+
+    site = tmp_path / "site"
+    folders = {}
+    for kind in ("plugin", "package"):
+        name = f"old_{kind}_{uuid.uuid4().hex[:8]}"
+        (site / name).mkdir(parents=True)
+        (site / name / "__init__.py").write_text("")
+        folders[kind] = site / name
+    monkeypatch.syspath_prepend(str(site))
+    importlib.invalidate_caches()
+    register_node_libraries(folders["plugin"].name)
+    folders["shadowed"] = tmp_path / "elsewhere" / folders["package"].name
+    folders["shadowed"].mkdir(parents=True)
+    (folders["shadowed"] / "__init__.py").write_text("")
+    folders["plain"] = tmp_path / "my_nodes"
+    folders["plain"].mkdir()
+    folders["workflows"] = tmp_path / "wf"
+    folders["workflows"].mkdir()
+    yield folders
+    for name in (folders["plugin"].name, folders["package"].name):
+        sys.modules.pop(name, None)
+
+
+URL = "https://atlas.example/api/v1"
+
+#: ``(id, gui section, discovery section expected after, warned)``; a gui
+#: section is built from the folders (``{"nodes_path": "package"}`` names
+#: one), and ``None`` for the discovery section means none is written.
+_MIGRATIONS = [
+    ("plugin-root", {"nodes_path": "plugin"}, None, False),
+    (
+        "installed-package",
+        {"nodes_path": "package"},
+        {"custom_nodes": "package"},
+        False,
+    ),
+    ("plain-folder", {"nodes_path": "plain"}, None, True),
+    ("shadowed-name", {"nodes_path": "shadowed"}, None, True),
+    # Older GUIs saved the workflow folder as the default nodes_path; it was
+    # never a node library, so it is dropped without a warning.
+    (
+        "saved-default",
+        {"nodes_path": "workflows", "workflow_path": "workflows"},
+        None,
+        False,
+    ),
+    ("catalog-url", {"node_catalog_url": URL + "/"}, {"servers": [URL]}, False),
+    (
+        "both",
+        {"nodes_path": "package", "node_catalog_url": URL},
+        {"servers": [URL], "custom_nodes": "package"},
+        False,
+    ),
+    ("neither", {"debug": True}, None, False),
+    # What every save of an older GUI wrote when neither was set.
+    ("saved-empty", {"nodes_path": "", "node_catalog_url": ""}, None, False),
+]
+
+
+def _resolved(value, folders):
+    """*value* with a folder kind replaced by its path (or, for
+    ``custom_nodes``, its package name)."""
+    if isinstance(value, dict):
+        return {k: _resolved(v, folders) for k, v in value.items()}
+    return str(folders[value]) if value in folders else value
+
+
+@pytest.mark.parametrize(
+    "gui, discovery, warned",
+    [pytest.param(*case[1:], id=case[0]) for case in _MIGRATIONS],
+)
+def test_an_old_config_is_migrated_once_to_the_discovery_section(
+    gui, discovery, warned, config_path, old_node_folders
 ):
-    from aiflow.ai.node_library import NodeLibrary
+    gui = _resolved(gui, old_node_folders)
+    core_settings.save_section("gui", gui)
 
-    library, chosen = tmp_path / "lib_nodes", tmp_path / "chosen"
-    library.mkdir()
-    chosen.mkdir()
-    register_node_libraries(NodeLibrary(name="lib_nodes", root=library))
-    wf = str(tmp_path / "wf")
+    messages = settings_manager.migrate_node_settings()
 
-    assert PyironFlow(workflow_path=wf, nodes_path=str(chosen)).nodes_path == str(
-        chosen
+    saved = json.loads(config_path.read_text())
+    assert saved["gui"] == {
+        k: v for k, v in gui.items() if k not in ("nodes_path", "node_catalog_url")
+    }
+    if discovery is None:
+        assert "discovery" not in saved
+    else:
+        custom = discovery.get("custom_nodes")
+        expected = {"libraries": [], "servers": [], "custom_nodes": "", **discovery}
+        if custom:
+            expected["custom_nodes"] = old_node_folders[custom].name
+        assert saved["discovery"] == expected
+    assert [WARNED in m for m in messages] == ([True] if warned else [])
+    if warned:
+        assert gui["nodes_path"] in messages[0]
+
+    before = config_path.read_text()
+    assert settings_manager.migrate_node_settings() == []
+    assert config_path.read_text() == before, "a second run changes nothing"
+
+
+@pytest.mark.parametrize(
+    "discovery, after",
+    [
+        ({"libraries": ["lab_nodes"]}, {"libraries": ["lab_nodes"]}),
+        ({}, {"libraries": [], "servers": [URL], "custom_nodes": ""}),
+    ],
+    ids=["configured", "empty"],
+)
+def test_a_configured_discovery_section_is_left_alone(
+    discovery, after, config_path, old_node_folders
+):
+    """With a discovery section, the old keys only leave the gui section; an
+    empty section counts as none."""
+    core_settings.save_section("discovery", discovery)
+    core_settings.save_section("gui", {"node_catalog_url": URL, "debug": True})
+
+    assert settings_manager.migrate_node_settings() == []
+
+    saved = json.loads(config_path.read_text())
+    assert saved["discovery"] == after
+    assert saved["gui"] == {"debug": True}
+
+
+def test_the_gui_migrates_on_start_and_logs_what_it_dropped(
+    config_path, old_node_folders, tmp_path
+):
+    core_settings.save_section(
+        "gui", {"nodes_path": str(old_node_folders["plain"]), "node_catalog_url": URL}
     )
-    config_path.write_text(json.dumps({"gui": {"nodes_path": str(chosen)}}))
-    assert PyironFlow(workflow_path=wf).nodes_path == str(chosen)
+
+    gui = PyironFlow(workflow_path=str(tmp_path / "wf"))
+
+    assert DiscoveryConfig.load() == DiscoveryConfig(servers=(URL,))
+    log = json.loads(gui.wf_widgets[0]._tab_trait("log_data") or "[]")
+    assert any(e["level"] == "warning" and WARNED in e["message"] for e in log), log
 
 
 #: Each ``PyironFlow`` argument that has a saved setting, with two different
@@ -523,7 +631,6 @@ _ARGUMENTS = {
     "debug": lambda t: (True, False),
     "force_module_reload": lambda t: (True, False),
     "workflow_path": lambda t: (str(t / "wf_a"), str(t / "wf_b")),
-    "nodes_path": lambda t: (str(t / "nodes_a"), str(t / "nodes_b")),
     "extra_workflow_paths": lambda t: (
         [str(t / "extra_a"), str(t / "extra_b")],
         [],
@@ -546,7 +653,6 @@ _APPLIED = {
     "debug": lambda gui: gui.debug,
     "force_module_reload": lambda gui: gui.wf_widgets[0].graph.force_module_reload,
     "workflow_path": lambda gui: str(gui.wf_widgets[0].workflow_path),
-    "nodes_path": lambda gui: str(gui.wf_widgets[0].nodes_path),
     "extra_workflow_paths": lambda gui: [
         str(p) for p in gui.wf_widgets[0].extra_workflow_paths
     ],
@@ -594,6 +700,10 @@ def test_a_given_argument_wins_over_the_saved_setting_and_none_uses_it(
 _OLD_CONFIG_FILES = {
     "hash_nodes": lambda t: (
         {"gui": {**_control(t), "hash_nodes": True}},
+        _control(t),
+    ),
+    "allow_remote_source_exec": lambda t: (
+        {"gui": {**_control(t), "allow_remote_source_exec": True}},
         _control(t),
     ),
     "database-in-the-gui-section": lambda t: (
@@ -785,9 +895,9 @@ class TestBrowseDir(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
 
     def test_lists_only_directories_sorted_case_insensitively(self):
-        result = _browse(_browse_widget(), field="nodes_path", path=str(self.root))
+        result = _browse(_browse_widget(), field="workflow_path", path=str(self.root))
         self.assertEqual([d["name"] for d in result["dirs"]], ["Alpha", "beta"])
-        self.assertEqual(result["field"], "nodes_path")
+        self.assertEqual(result["field"], "workflow_path")
         self.assertEqual(result["path"], str(self.root))
         self.assertEqual(result["error"], "")
 
@@ -816,8 +926,8 @@ class TestBrowseDir(unittest.TestCase):
     def test_a_failure_still_answers_the_field_that_asked(self):
         widget = _browse_widget()
         with patch("aiflow.gui.flow_widget.get_file_tree", side_effect=OSError("boom")):
-            result = _browse(widget, field="nodes_path", path=str(self.root))
-        self.assertEqual(result["field"], "nodes_path")
+            result = _browse(widget, field="workflow_path", path=str(self.root))
+        self.assertEqual(result["field"], "workflow_path")
         self.assertIn("boom", result["error"])
         self.assertEqual(result["dirs"], [])
 
@@ -864,8 +974,8 @@ class TestSettingsPush(unittest.TestCase):
         )
 
 
-class TestClaudeCliStatus(unittest.TestCase):
-    """The panel must report the CLI the agent will actually start."""
+class TestEngineStatus(unittest.TestCase):
+    """The panel reports each installed engine, and whether it can run."""
 
     def _widget(self) -> PyironFlowWidget:
         w = PyironFlowWidget.__new__(PyironFlowWidget)
@@ -873,28 +983,24 @@ class TestClaudeCliStatus(unittest.TestCase):
         w._add_log_entry = MagicMock()
         return w
 
-    def test_the_panel_finds_a_cli_that_is_not_on_the_path(self):
-        # A kernel's PATH is not the user's: shutil.which comes back empty
-        # while claude_bin() still finds the binary the IDE extension ships,
-        # and the panel used to report "not found" in exactly that case.
+    def _engines(self, harnesses: dict) -> dict:
         widget = self._widget()
-        with (
-            patch("shutil.which", return_value=None),
-            patch(
-                "aiflow.ai.claude_cli.claude_bin",
-                return_value="/somewhere/off/the/path/claude",
-            ),
-        ):
+        with patch("aiflow.ai.harness.available_harnesses", return_value=harnesses):
             widget._push_credential_status()
-        payload = json.loads(widget.flow_widget.settings_status)
-        self.assertEqual(payload["claude_cli"], "/somewhere/off/the/path/claude")
+        return json.loads(widget.flow_widget.settings_status)["harnesses"]
 
-    def test_a_genuinely_missing_cli_is_still_reported_as_missing(self):
-        widget = self._widget()
-        with patch("aiflow.ai.claude_cli.claude_bin", return_value=None):
-            widget._push_credential_status()
-        payload = json.loads(widget.flow_widget.settings_status)
-        self.assertEqual(payload["claude_cli"], "")
+    def test_each_installed_engine_says_whether_it_can_run(self):
+        ready, stuck = MagicMock(), MagicMock()
+        ready.available.return_value = ""
+        stuck.available.return_value = "no Claude credentials"
+
+        self.assertEqual(
+            self._engines({"claude": stuck, "deepagents": ready}),
+            {"claude": "no Claude credentials", "deepagents": ""},
+        )
+
+    def test_an_engine_that_is_not_installed_is_not_reported(self):
+        self.assertEqual(self._engines({}), {})
 
 
 class TestDatabaseDefaults(unittest.TestCase):
@@ -1139,11 +1245,8 @@ def _fake_gui(tabs: int = 2) -> PyironFlow:
     gui.debug = False
     gui.force_module_reload = None
     gui.workflow_path = ""
-    gui.nodes_path = ""
     gui.extra_workflow_paths = []
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
-    gui.node_catalog_url = ""
     gui.database_config = DatabaseSettings()
     gui.db = None
     gui.wf_widgets = []
@@ -1306,78 +1409,6 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Command routing (regression)
 # ---------------------------------------------------------------------------
-
-
-#: Each catalog request: how it is made, the transport it goes through, and the
-#: endpoint it reaches under the base URL.
-_CATALOG_CALLS = {
-    "search": (lambda: node_catalog_client.search("relax"), "_http_post", "/search"),
-    "get_filter_options": (
-        lambda: node_catalog_client.get_filter_options(),
-        "_http_get",
-        "/filter_options",
-    ),
-    "get_artifact": (
-        lambda: node_catalog_client.get_artifact("a1"),
-        "_http_get",
-        "/artifacts/a1",
-    ),
-}
-
-
-@pytest.mark.parametrize("call", _CATALOG_CALLS)
-@pytest.mark.parametrize(
-    "saved, env, expected",
-    [
-        ("https://saved/api/v1", "", "https://saved/api/v1"),
-        ("", "https://env/api/v1", "https://env/api/v1"),
-        ("https://saved/api/v1", "https://env/api/v1", "https://saved/api/v1"),
-        ("", "", None),
-    ],
-    ids=["setting", "environment", "both", "neither"],
-)
-def test_the_catalog_url_is_read_from_the_settings_else_the_environment(
-    saved, env, expected, call, restart, monkeypatch
-):
-    """Read where it is used: saving it takes effect at once, and the GUI
-    never writes the environment."""
-    if env:
-        monkeypatch.setenv(node_catalog_client.ENV_VAR, env)
-    environment = dict(os.environ)
-    run, transport, endpoint = _CATALOG_CALLS[call]
-    requested = []
-    monkeypatch.setattr(
-        node_catalog_client,
-        transport,
-        lambda url, *args, **kwargs: requested.append(url) or {},
-    )
-
-    _save_control(restart(), {"node_catalog_url": saved})
-    run()
-    restart()
-
-    assert requested == ([expected + endpoint] if expected else [])
-    assert dict(os.environ) == environment
-
-
-@pytest.mark.parametrize("call", _CATALOG_CALLS)
-def test_a_hand_edited_gui_section_still_gives_the_catalog_url(call, monkeypatch):
-    """Junk in another entry of the section must not break catalog requests."""
-    core_settings.save_section(
-        "gui",
-        {"node_catalog_url": " https://saved/api/v1/ ", "database": "junk"},
-    )
-    run, transport, endpoint = _CATALOG_CALLS[call]
-    requested = []
-    monkeypatch.setattr(
-        node_catalog_client,
-        transport,
-        lambda url, *args, **kwargs: requested.append(url) or {},
-    )
-
-    run()
-
-    assert requested == ["https://saved/api/v1" + endpoint]
 
 
 class TestSettingsCommandRouting(unittest.TestCase):

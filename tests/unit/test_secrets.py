@@ -105,57 +105,24 @@ def _ai_get_anthropic_api_key(slot):
     return settings.get_anthropic_api_key()
 
 
-def _assistant_openai_client(slot):
-    """The key the assistant hands the OpenAI client when it lists models."""
-    openai = pytest.importorskip("openai")
-    keys = []
-
-    class _RecordingClient:
-        def __init__(self, api_key=None, **kwargs):
-            keys.append(api_key)
-            self.models = self
-
-        def list(self):
-            return type("ModelList", (), {"data": []})()
+def _deepagents_openai_model(slot):
+    """The key the ``deepagents`` harness hands an ``openai:`` chat model."""
+    pytest.importorskip("deepagents")
+    from aiflow.ai.harness import HarnessSettings
+    from aiflow.ai.harnesses.deepagents import agent
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(openai, "OpenAI", _RecordingClient)
-        from aiflow.ai import workflow_assistant
-
-        workflow_assistant.available_models("openai", refresh=True)
-    return keys[0]
+        mp.setattr(agent, "init_chat_model", lambda model, **kwargs: kwargs)
+        kwargs = agent.chat_model(HarnessSettings(model="openai:some-model"))
+    return kwargs.get("api_key")
 
 
-def _assistant_openai_chat(slot):
-    """The key the assistant's OpenAI backend hands the client for a chat turn."""
-    openai = pytest.importorskip("openai")
-    keys = []
+def _claude_harness_env(slot):
+    """``ANTHROPIC_API_KEY`` as the ``claude`` harness's agent sees it."""
+    pytest.importorskip("claude_agent_sdk")
+    from aiflow.ai.harnesses.claude import auth
 
-    class _RecordingClient:
-        def __init__(self, api_key=None, **kwargs):
-            keys.append(api_key)
-            self.chat = self.completions = self
-
-        def create(self, **kwargs):
-            raise ConnectionError("not a real endpoint")
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(openai, "OpenAI", _RecordingClient)
-        from aiflow.ai.settings import AssistantConfig
-        from aiflow.ai.workflow_assistant import make_backend
-
-        backend = make_backend(
-            AssistantConfig(backend="openai"), ctx=None, workdir=pathlib.Path()
-        )
-        assert "not a real endpoint" in backend.generate("add two numbers").error
-    return keys[0]
-
-
-def _claude_cli_child_env(slot):
-    """``ANTHROPIC_API_KEY`` as the ``claude`` child process sees it."""
-    from aiflow.ai import claude_cli
-
-    return {**os.environ, **(claude_cli.agent_env() or {})}.get("ANTHROPIC_API_KEY")
+    return {**os.environ, **auth.agent_env()}.get("ANTHROPIC_API_KEY")
 
 
 def _database_connect_configured(slot):
@@ -228,10 +195,9 @@ CASES = [
 
     *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
 
-    *_cases(_assistant_openai_client, OPENAI, "assistant-openai-client"),
-    *_cases(_assistant_openai_chat, OPENAI, "assistant-openai-chat"),
+    *_cases(_deepagents_openai_model, OPENAI, "deepagents-openai-model"),
 
-    *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
+    *_cases(_claude_harness_env, ANTHROPIC, "claude-harness-env"),
 
     *_cases(_database_connect_configured, DB, "database.connect_configured"),
 ]  # fmt: skip

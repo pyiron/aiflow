@@ -188,12 +188,15 @@ export interface TreeNode {
   functions?: FunctionNode[];
   /** Whether this file/directory is expanded */
   expanded?: boolean;
-  /** Subtype for special handling */
-  nodeType?: "file" | "directory" | "function" | "class" | "error" | "remote";
+  /** Subtype for special handling; `"hint"` is a note row with nothing
+   *  behind it (its text is `name`, its explanation `errorMessage`). */
+  nodeType?: "file" | "directory" | "function" | "class" | "error" | "remote" | "hint";
   /** Import path for function nodes */
   importPath?: string;
   /** Decorator name for function nodes */
   decorator?: string;
+  /** The node's sim-atlas id, when it has one. */
+  atlasId?: string;
   /** Error state flag */
   hasError?: boolean;
   /** Error message for display */
@@ -202,14 +205,35 @@ export interface TreeNode {
   error?: string;
   /** "workflow" when this file node is a saved workflow (set by Python tree builder) */
   fileType?: string;
-  /** Optional source code for the node, used for source-first drag-and-drop */
+  /** The source a server returned with a node that is not installed, shown
+   *  in `RemoteNodeDialog`; never run in place. */
   source?: string;
+  /** On a search hit of a node a server holds that is not installed: `false`,
+   *  with the server, its install hint and whether the custom package can take
+   *  it.  Such a node is offered through `RemoteNodeDialog`, never added as is. */
+  installed?: boolean;
+  server?: string;
+  installHint?: string;
+  canUseLocally?: boolean;
+  /** sha256 of `source`, sent back when the user confirms "Use locally". */
+  sourceSha256?: string;
   /** Which top-level section this is the root of, set by `_refresh_tree_data`.
    *  Only the section roots carry it; the sidebar inherits it downwards.  It
    *  decides which folder actions a directory gets — a workflow folder is a
    *  plain directory, a node folder is a Python package. */
   section?: TreeSection;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
+  /** Nodes section only, set by `_nodes_section` from `NodeDiscovery`:
+   *  whether the entry may be changed (created in, edited, renamed,
+   *  deleted).  True only inside the `custom_nodes` package; installed
+   *  libraries are read-only.  The section holds one directory per library
+   *  (`library` set), its packages as directories and its node modules as
+   *  `.py` files (`module` set). */
+  writable?: boolean;
+  /** On a library's own entry: the library's import name. */
+  library?: string;
+  /** On a node module's entry: its import name. */
+  module?: string;
+  /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python so it can name the
    *  catalogs it is talking about. */
@@ -237,10 +261,22 @@ export interface FunctionNode {
   nodeType: "function" | "class" | "error" | "remote";
   importPath?: string;
   decorator?: string;
+  /** The node's sim-atlas id, when it has one. */
+  atlasId?: string;
   error?: string;
-  /** Optional source code for the node, used for source-first drag-and-drop */
+  /** The source a server returned with a node that is not installed, shown
+   *  in `RemoteNodeDialog`; never run in place. */
   source?: string;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
+  /** On a search hit of a node a server holds that is not installed: `false`,
+   *  with the server, its install hint and whether the custom package can take
+   *  it.  Such a node is offered through `RemoteNodeDialog`, never added as is. */
+  installed?: boolean;
+  server?: string;
+  installHint?: string;
+  canUseLocally?: boolean;
+  /** sha256 of `source`, sent back when the user confirms "Use locally". */
+  sourceSha256?: string;
+  /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python. */
   availabilityDetail?: string;
@@ -417,7 +453,7 @@ export interface AIState {
   history?: ConversationEntry[];
   /** Which saved chat the panel is currently writing to, if any */
   conversation?: string;
-  /** Models each engine can be asked for, keyed by backend name */
+  /** The installed engines, by harness name, each with the models it suggests */
   models?: Record<string, string[]>;
   /** Whether the chosen model works; mirrors workflow_assistant.check_model */
   model_check?: ModelCheck;
@@ -446,18 +482,18 @@ export interface ConversationEntry {
 /**
  * Python's verdict on the model in the control bar.
  *
- * `model`/`backend` say what the verdict was reached for: the panel asks one
+ * `model`/`harness` say what the verdict was reached for: the panel asks one
  * round trip behind the user's typing, so it has to recognise a stale answer.
  */
 export interface ModelCheck {
-  /** "ok" available · "replaced" the engine will send something else ·
-   *  "invalid" the endpoint has no such model · "unchecked" cannot be known */
+  /** "ok" suggested by the engine · "replaced" the engine will send something
+   *  else · "invalid" the engine cannot be used · "unchecked" cannot be known */
   status?: "ok" | "replaced" | "invalid" | "unchecked";
   message?: string;
   /** The model that will actually be sent */
   effective?: string;
   model?: string;
-  backend?: string;
+  harness?: string;
 }
 
 /**
@@ -465,8 +501,8 @@ export interface ModelCheck {
  * Mirrors pyiron_ai.workflow_assistant.AssistantConfig.
  */
 export interface AIConfig {
-  /** Which engine runs the request */
-  backend?: "claude_code" | "openai";
+  /** Which engine runs the request: a harness name, a key of AIState.models */
+  harness?: string;
   model?: string;
   /** "create" starts from an empty canvas, "edit" changes what is on it */
   mode?: "create" | "edit";

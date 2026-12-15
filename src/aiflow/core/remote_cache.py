@@ -76,6 +76,8 @@ __all__ = [
     "resources_for",
     "queue_status_for",
     "queue_runtime",
+    "stamp_submission",
+    "carry_over_provenance",
     "collect_from_cache",
     "live_submission",
     "job_history",
@@ -423,6 +425,69 @@ def queue_runtime(cache_directory: str, node_hash: str) -> float | None:
     except Exception:
         return None
     return float(runtime) if runtime else None
+
+
+def stamp_submission(node) -> None:
+    """Record who submitted *node* and when, if it has not run in this process.
+
+    ``Node.run`` sets both in ``node.run_info`` before executing, but a sweep's
+    cell is a template with the swept inputs set and never goes through ``run``
+    on the client, so without this its check-point row is written without a
+    user or start time.  Values already set are left alone.
+    """
+    import getpass
+    from datetime import datetime
+
+    info = node.run_info
+    if info.user is None:
+        info.user = getpass.getuser()
+    if info.start_time is None:
+        info.start_time = datetime.now()
+
+
+def carry_over_provenance(
+    node, store, node_hash: str, cache_directory: str | None
+) -> None:
+    """Give a node whose job finished on a queue the provenance of its run.
+
+    The store saves ``node.run_info`` with the result, and a node rebuilt from
+    the database, or a sweep cell that only ever existed as a template, never
+    went through ``Node.run`` — so completing its row would blank the columns
+    the check-point row had already filled in.
+
+    ``start_time`` and ``user`` come back from the check-point row (a
+    :class:`~aiflow.core.CheckpointStore`'s ``record``): the run started when it
+    was submitted, not when it was collected, and it belongs to whoever
+    submitted it.  A cell's link to its sweep (``master_hash``) lives only on
+    the row as well.  The execution time is the only one the row cannot have
+    had, and the job's own output file knows it (:func:`queue_runtime`); it is
+    left unset rather than guessed when the file does not carry it, because
+    submission-to-collection would read a job collected the next morning as
+    fourteen hours of work.
+    """
+    import getpass
+
+    from .result_store import CheckpointStore
+
+    previous = None
+    if isinstance(store, CheckpointStore):
+        try:
+            previous = store.record(node_hash)
+        except Exception:
+            previous = None
+    previous = previous or {}
+
+    info = node.run_info
+    if previous.get("start_time") is not None:
+        info.start_time = previous["start_time"]
+    if previous.get("master_hash"):
+        info.parent_hash = previous["master_hash"]
+    info.user = previous.get("user") or getpass.getuser()
+
+    if cache_directory:
+        runtime = queue_runtime(cache_directory, node_hash)
+        if runtime is not None:
+            info.execution_time = runtime
 
 
 def collect_from_cache(cache_directory: str, node_hash: str):

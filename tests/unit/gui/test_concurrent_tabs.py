@@ -79,7 +79,6 @@ def gui(tmp_path):
         widgets.append(
             PyironFlowWidget(
                 workflow_path=str(tmp_path),
-                nodes_path="pyiron_nodes",
                 wf=wf,
                 flow_widget=shared,
             )

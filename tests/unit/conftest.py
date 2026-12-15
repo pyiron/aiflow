@@ -24,6 +24,7 @@ if str(TEST_ROOT) not in sys.path:
 
 import os
 import shutil
+import uuid
 
 import pytest
 
@@ -132,34 +133,58 @@ def _close_widgets():
         ipywidgets.Widget.close_all()
 
 
-class _EntryPoint:
-    def __init__(self, obj):
-        self._obj = obj
+@pytest.fixture(autouse=True)
+def _no_installed_node_libraries(monkeypatch):
+    """Show every test only the node libraries it registers or configures.
 
-    def load(self):
-        if isinstance(self._obj, Exception):
-            raise self._obj
-        return self._obj
+    A node library installed in the developer's environment would make what
+    the assistant and the sidebar list depend on the machine, and listing its
+    nodes imports all of it.  ``register_node_libraries`` replaces this.
+    """
+    import importlib.metadata
+
+    installed = importlib.metadata.entry_points
+
+    # Literal names: core's tests must not import aiflow.discovery.
+    def entry_points(**params):
+        if params.get("group") == "aiflow.node_libraries":
+            return importlib.metadata.EntryPoints(())
+        return installed(**params)
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 
 
 @pytest.fixture
 def register_node_libraries(monkeypatch):
-    """Pretend exactly the given objects are registered as node-library plugins.
+    """Pretend exactly the given plugins are registered as node libraries.
 
-    ``register_node_libraries(*objects, legacy=())`` registers *objects* under
-    the ``aiflow.node_libraries`` entry point and *legacy* under the group's
-    pre-aiflow name.  An object is what the entry point loads: a
-    ``NodeLibrary``, a callable returning one, or an exception to raise.
+    Entry points of every other group are left as installed.
+
+    ``register_node_libraries(*plugins)`` registers *plugins*, each an entry
+    point's value (``"my_nodes"``, ``"my_nodes.plugin:library"``), under the
+    ``aiflow.node_libraries`` entry point.
     """
     import importlib.metadata
 
-    from aiflow.ai.node_library import ENTRY_POINT_GROUP, LEGACY_ENTRY_POINT_GROUP
+    from aiflow.discovery import ENTRY_POINT_GROUP
 
-    def register(*objects, legacy=()):
-        groups = {ENTRY_POINT_GROUP: objects, LEGACY_ENTRY_POINT_GROUP: legacy}
+    real_entry_points = importlib.metadata.entry_points
 
-        def entry_points(group=None):
-            return [_EntryPoint(o) for o in groups.get(group, ())]
+    def register(*plugins):
+        registered = [
+            importlib.metadata.EntryPoint(
+                plugin.partition(":")[0], plugin, ENTRY_POINT_GROUP
+            )
+            for plugin in plugins
+        ]
+
+        def entry_points(group=None, **kwargs):
+            # Other groups (sim-atlas's parsers, say) stay as installed.
+            if group == ENTRY_POINT_GROUP:
+                return list(registered)
+            if group is not None:
+                kwargs["group"] = group
+            return real_entry_points(**kwargs)
 
         monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 
@@ -181,3 +206,89 @@ def run_executor(request):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         yield executor
+
+
+# --------------------------------------------------------------------------- #
+#  A throwaway node package                                                    #
+# --------------------------------------------------------------------------- #
+#
+# Built on disk per test so the node index (``aiflow.discovery.index``) has real
+# modules to import and parse: the sim-atlas ``aiflow`` parser works off live
+# objects, not source text, so there is no faking it.  Used by the discovery
+# tests and by the GUI's widget fixture.
+
+OPS = """
+from aiflow.core import as_function_node, as_inp_dataclass_node
+
+
+@as_function_node
+def Multiply(x: float = 1.0, y: float = 2.0):
+    product = x * y
+    return product
+
+
+@as_function_node
+def Negate(x: float = 1.0):
+    negated = -x
+    return negated
+
+
+@as_inp_dataclass_node
+class Settings:
+    cutoff: float = 1.0
+
+
+def not_a_node(x):
+    return x
+"""
+
+#: A CamelCase node beside a snake_case one of the same words.  sim-atlas
+#: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
+#: single token — which is exactly where ``filter`` and ``search`` part ways.
+STRUCTURE = """
+from aiflow.core import as_function_node
+
+
+@as_function_node
+def BuildMgGrainBoundary(size: int = 1):
+    structure = size
+    return structure
+
+
+@as_function_node
+def build_mg_grain_boundary(size: int = 2):
+    structure = size
+    return structure
+"""
+
+REEXPORT = """
+from {pkg}.ops import Multiply
+"""
+
+BROKEN = """
+import a_module_that_does_not_exist
+"""
+
+
+@pytest.fixture
+def ops_source():
+    """The body of ``ops.py``, for tests that append to it and re-save."""
+    return OPS
+
+
+@pytest.fixture
+def node_package(tmp_path, monkeypatch):
+    """A throwaway node package ``<pkg>`` below ``tmp_path``, importable."""
+    name = f"atlas_nodes_{uuid.uuid4().hex[:8]}"
+    root = tmp_path / name
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "ops.py").write_text(OPS)
+    (root / "structure.py").write_text(STRUCTURE)
+    (root / "reexport.py").write_text(REEXPORT.format(pkg=name))
+    (root / "broken.py").write_text(BROKEN)
+    (root / "_private.py").write_text(OPS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield root
+    for mod in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+        del sys.modules[mod]

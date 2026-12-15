@@ -41,6 +41,11 @@ def test_plain_node_subclass_is_plain():
     assert _is_plain_node_type(MyNode) is True
 
 
+def test_an_unresolved_annotation_is_not_plain():
+    """A type that stayed a string names no class, not even ``Node``."""
+    assert _is_plain_node_type("Node") is False
+
+
 def test_out_dataclass_node_is_not_plain():
     assert _is_plain_node_type(OutSEFS) is False
 
