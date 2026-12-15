@@ -127,6 +127,10 @@ def test_the_printer_reads_only_the_document(tmp_path):
         "fixtures.nodes", "fixtures_absent.nodes"
     )
 
+    # What it prints loads and runs as the graph does.
+    reloaded = workflow_code_to_graph(document_to_code(json.loads(text)))
+    assert reloaded.run() == graph.run()
+
 
 # =========================================================================== #
 #  Groups                                                                       #
@@ -218,7 +222,9 @@ class TestGroups(unittest.TestCase):
 
         ns: dict = {}
         exec(compile(code, "<group source>", "exec"), ns)
+        self.assertIsNot(ns["SumIntsGroup"], SumIntsGroup)  # printed, not imported
         rebuilt = ns["SumIntsGroup"](a=1, b=2)
+        self.assertEqual(graph_to_dict(rebuilt.subgraph), graph_to_dict(group.subgraph))
         self.assertEqual(rebuilt.run(), group.run())
 
 

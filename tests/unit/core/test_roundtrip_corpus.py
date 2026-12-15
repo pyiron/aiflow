@@ -71,18 +71,25 @@ def _input_values(node) -> dict:
     }
 
 
-def _without_factory_sources(doc):
-    """*doc* without the saved source of each group factory: code prints a
-    factory defined in a script from its group's subgraph, so the reloaded
-    factory's source is the printed one."""
-    if isinstance(doc, dict):
-        return {
-            k: _without_factory_sources(v)
-            for k, v in doc.items()
-            if k not in ("factory_source", "factory_version")
-        }
-    if isinstance(doc, list):
-        return [_without_factory_sources(v) for v in doc]
+def _without_printed_factory_sources(doc):
+    """*doc* without the saved source of each group factory that code prints
+    from its group's subgraph (one defined in a script or nested in a
+    function): the reloaded factory's source is the printed one."""
+    doc = dict(doc)
+    nodes = {}
+    for label, entry in doc.get("nodes", {}).items():
+        if "subgraph" in entry:
+            entry = dict(
+                entry, subgraph=_without_printed_factory_sources(entry["subgraph"])
+            )
+            if entry.get("factory_nested") or entry.get("factory_module") in (
+                None,
+                "__main__",
+            ):
+                entry.pop("factory_source", None)
+                entry.pop("factory_version", None)
+        nodes[label] = entry
+    doc["nodes"] = nodes
     return doc
 
 
@@ -653,15 +660,22 @@ def _cases():
 @pytest.mark.parametrize("name, fmt", list(_cases()))
 def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     """load(save(w)) is graph-isomorphic to w, writes the same document, gives
-    every node the same hash, and runs to the same results, in both formats."""
+    every node the same hash, and runs to the same results, in both formats;
+    saving the loaded workflow again writes exactly the same document."""
     wf = CORPUS[name]()
     wf2 = Workflow.load(wf.save(tmp_path, format=fmt))
+
+    # A printed factory's source settles: saving again changes nothing.
+    again = tmp_path / "again"
+    again.mkdir()
+    wf3 = Workflow.load(wf2.save(again, format=fmt))
+    assert not _differences(wf3._graph.to_dict(), wf2._graph.to_dict())
 
     ok, diffs = graph_iso(wf._graph, wf2._graph)
     assert ok, diffs
     docs = [w._graph.to_dict() for w in (wf2, wf)]
     if fmt == "code":
-        docs = [_without_factory_sources(d) for d in docs]
+        docs = [_without_printed_factory_sources(d) for d in docs]
     assert not _differences(*docs)
     assert _hashes(wf2._graph) == _hashes(wf._graph)
     original = _results(wf)
