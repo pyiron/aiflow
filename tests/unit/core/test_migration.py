@@ -141,6 +141,30 @@ wf.a = AseStatic()
 wf.b = Other(energy=wf.a)
 """,
     ),
+    "parenthesised multi-line import, the last name moves before )": (
+        RETYPE_MOVE,
+        """\
+from mignodes.foo import (
+    Other,  # the reference
+    Static)
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static()
+wf.b = Other(energy=wf.a)
+""",
+        """\
+from mignodes.foo import (
+    Other,  # the reference
+)
+from mignodes.bar import AseStatic
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = AseStatic()
+wf.b = Other(energy=wf.a)
+""",
+    ),
     "parenthesised multi-line import, all move": (
         RETYPE_MOVE,
         """\

@@ -253,12 +253,17 @@ def _cut_alias(
     # comment, which is about this name.
     rest = re.match(rb"[ \t]*,?[ \t]*(#[^\r\n]*)?(\r\n|\n|\r)", src.data[end:])
     continued = src.data[:line_start].rstrip(b"\r\n").endswith(b"\\")
-    if rest and not continued and not src.data[line_start:start].strip():
+    alone = not continued and not src.data[line_start:start].strip()
+    if rest and alone:
         return (line_start, end + rest.end(), "")
     # Otherwise with its separator: the one after it, or the one before it if
     # only moving names follow (they are cut the same way).
     if any(b not in moving for b in names[i + 1 :]):
         return (start, src.start(names[i + 1]), "")
+    if alone:
+        # Last, before the closing parenthesis on its line: the comma left
+        # after the name before is valid there, and so is that name's comment.
+        return (line_start, end, "")
     return (src.end(names[i - 1]), end, "")
 
 
