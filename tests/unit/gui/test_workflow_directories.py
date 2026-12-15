@@ -355,3 +355,20 @@ def test_the_assistant_saves_where_save_does_and_asks_before_overwriting_there(
     ctx = GraphToolContext(widget, confirm=widget.request_confirmation)
     result, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, False)
     assert asked, result
+
+
+def test_the_assistant_loads_from_every_workflow_root_and_from_nowhere_else(widget):
+    """The names ``list_saved_workflows`` gives load, wherever its roots are;
+    a name pointing out of them does not."""
+    _, extra, beside = _roots(widget)
+    beside.mkdir(exist_ok=True)
+    widget.graph.save_as_code(extra / "in_extra.py")
+    widget.graph.save_as_code(beside / "beside.py")
+    before = widget.graph
+
+    widget.load("beside")
+    widget.load(str(beside / "beside.py"))
+    assert widget.graph is before
+
+    widget.load("in_extra")
+    assert widget.graph is not before

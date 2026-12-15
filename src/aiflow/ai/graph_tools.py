@@ -939,7 +939,14 @@ class GraphToolContext:
         return f"Saved as '{Path(name).stem}'."
 
     def _tool_load_workflow(self, name: str) -> str:
+        before = self.host.graph
         self.host.load(name)
+        if self.host.graph is before:  # a load that happens replaces the graph
+            return (
+                f"Error: no workflow {name!r} could be loaded; the canvas is "
+                "unchanged. list_saved_workflows gives the names, and the log "
+                "says why a file failed."
+            )
         return (
             f"Loaded '{name}': {len(self.graph.nodes)} nodes, "
             f"{len(self.graph.edges)} connections."

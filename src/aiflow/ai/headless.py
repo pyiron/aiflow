@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from aiflow.ai.host import find_workflow_file
 from aiflow.core.graph import Graph
 from aiflow.core.node import get_node_from_path
 
@@ -139,14 +140,12 @@ class WorkflowHost:
         return path
 
     def load(self, name: str) -> None:
-        for directory in self._workflow_dirs:
-            for filename in (name, f"{name}.py", f"{name}.json"):
-                path = directory / filename
-                if path.is_file():
-                    self._load_file(path)
-                    return
-        searched = ", ".join(str(d) for d in self._workflow_dirs)
-        self.log("warning", f"No workflow {name!r} found in: {searched}")
+        path = find_workflow_file(name, self._workflow_dirs)
+        if path is None:
+            searched = ", ".join(str(d) for d in self._workflow_dirs)
+            self.log("warning", f"No workflow {name!r} found in: {searched}")
+            return
+        self._load_file(path)
 
     def _load_file(self, path: Path) -> None:
         try:

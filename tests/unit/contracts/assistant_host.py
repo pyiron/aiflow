@@ -9,7 +9,7 @@ For the assistant, a host is the same whichever front end it is:
 * ``apply_workflow_code(code)`` rebinds ``graph`` to the graph the code builds.
 * ``clear()`` empties the graph.
 * A failed ``add_node``, ``apply_workflow_code`` or ``load`` leaves the graph
-  unchanged; ``add_node`` makes a taken label unique.
+  unchanged, and ``load`` only ever reads a file inside ``workflow_dirs``; ``add_node`` makes a taken label unique.
 * ``add_node(path, label)`` adds a node of that type under that label.
 * ``lock`` can be taken again by the thread that holds it.
 * A graph that replaces the current one (``clear``, ``load``,
@@ -163,14 +163,32 @@ def test_add_node_makes_a_taken_label_unique(host):
     assert len(host.graph.nodes) == 2
 
 
+def load_a_file_outside(host, how):
+    """Load a workflow that exists, but beside the workflow directories, by a
+    name that points out of them."""
+    outside = host.workflow_dirs[0].parent / "outside_the_workflow_dirs.py"
+    outside.write_text(WORKFLOW_CODE, encoding="utf-8")
+    if how == "absolute":
+        return host.load(str(outside))
+    return host.load(f"../{outside.name}")
+
+
 @pytest.mark.parametrize(
     "attempt",
     [
         lambda host: host.add_node("no_such_module.Nothing", "x"),
         lambda host: host.apply_workflow_code("this is not python ("),
         lambda host: host.load("no_such_workflow"),
+        lambda host: load_a_file_outside(host, "absolute"),
+        lambda host: load_a_file_outside(host, "relative"),
     ],
-    ids=["add_node", "apply_workflow_code", "load"],
+    ids=[
+        "add_node",
+        "apply_workflow_code",
+        "load",
+        "load_absolute_path_outside",
+        "load_relative_path_outside",
+    ],
 )
 def test_a_failed_edit_leaves_the_graph_unchanged(host, attempt):
     build(host)
@@ -179,6 +197,18 @@ def test_a_failed_edit_leaves_the_graph_unchanged(host, attempt):
     attempt(host)
     assert host.graph is before
     assert describe(host.graph) == expected
+
+
+@pytest.mark.parametrize("name", ["no_such_workflow", "../outside_flow.py"])
+def test_load_workflow_does_not_claim_a_load_that_did_not_happen(host, name):
+    ctx = tools(host, auto_approve=True)
+    build(host)
+    before = host.graph
+
+    result = ctx.call("load_workflow", {"name": name})
+
+    assert host.graph is before
+    assert result.startswith("Error")
 
 
 @pytest.mark.parametrize(

@@ -657,6 +657,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **The assistant's `load_workflow` reads only workflow files.**  A name is
+  looked up in the workflow directories (the workflow path and the extra ones,
+  as `list_saved_workflows` lists them) and loads only if the file resolves to
+  somewhere inside them: `../x.py` and absolute paths elsewhere are no longer
+  found, in the GUI and in the headless host.  When nothing loads, the tool
+  now says so instead of reporting the old canvas as loaded.
 - **Deleting a chat can no longer remove every assistant session.**  The
   session directory named in a saved chat is deleted only if it is a direct
   child of `AI_STORAGE/sessions`; the sessions root itself and paths below a
