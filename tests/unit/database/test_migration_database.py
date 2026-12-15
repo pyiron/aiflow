@@ -6,10 +6,11 @@ files).  On ``PostgreSQLInstanceDatabase`` over SQLite."""
 import copy
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 
-from aiflow.core.graph_format import group_to_dict
+from aiflow.core.graph_format import group_to_dict, upgrade
 from aiflow.core.migration import rename_node_type, rename_port
 from fixtures.rename_library import forget_library, install_library
 
@@ -168,3 +169,22 @@ def test_rename_rewrites_exactly_the_references_in_the_database(db, case):
     assert _rows(db) == new
     assert sorted(c.file for c in report.changes) == sorted(f"db:{h}" for h in changed)
     assert [str(c) for c in dry.changes] == [str(c) for c in report.changes]
+
+
+def test_a_version_1_definition_is_written_back_in_the_current_version(tmp_path):
+    v1_path = Path(__file__).parents[1] / "core/data/graph_documents_v1"
+    v1 = json.loads((v1_path / "group_document.json").read_text())
+    db = PostgreSQLInstanceDatabase(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    db.init()
+    db.create(
+        _row("group", ("fixtures.nodes", "AddGroup"), {}, definition=json.dumps(v1))
+    )
+
+    report = rename_node_type(
+        "fixtures.nodes.Add", "fixtures.nodes.Plus", targets=[], db=db
+    )
+
+    expected = upgrade(v1)
+    expected["subgraph"]["nodes"]["add"]["type"] = "fixtures.nodes.Plus"
+    assert report.errors == []
+    assert json.loads(db.read("group").definition) == expected

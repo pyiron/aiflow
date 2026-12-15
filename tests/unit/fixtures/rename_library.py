@@ -11,11 +11,14 @@ must be on ``sys.path``.
 - ``mignodes.foo.Other``: the same ports, so a port of that name on another
   class is at hand;
 - ``mignodes.foo.Join``: a ``PortList`` input ``items`` (*items*);
-- ``mignodes.foo.Pair`` (*pair*): a group of two ``Static`` nodes, the second fed by
-  the first, with input ``structure`` (*pair_inp*) and output ``total``;
+- ``mignodes.foo.Pair`` (*pair* names where it lives): a group of two ``Static``
+  nodes, the second fed by the first, with input ``structure`` (*pair_inp*) and
+  output ``total``;
 - ``othernodes.Static``: a class of the same name in another module.
 """
 
+import importlib
+import shutil
 import sys
 from pathlib import Path
 
@@ -39,9 +42,10 @@ def install_library(
     out: str = "energy",
     items: str = "items",
     pair_inp: str = "structure",
-    pair: str = "Pair",
+    pair: str = "mignodes.foo.Pair",
 ) -> None:
     module, name = static.rsplit(".", 1)
+    pair_module, pair_name = pair.rsplit(".", 1)
     package = root / "mignodes"
     package.mkdir(parents=True, exist_ok=True)
     (package / "__init__.py").write_text("")
@@ -58,20 +62,31 @@ def install_library(
 def Join({items}: PortList = PortList(["p", "q"])) -> list:
     result = [value for _, value in {items}.items()]
     return result
-
+"""
+    group = f"""
 
 @group_node("total")
-def {pair}({pair_inp}: str = "Al"):
-    inner = Workflow({pair!r})
+def {pair_name}({pair_inp}: str = "Al"):
+    inner = Workflow({pair_name!r})
     inner.s = {name}(structure={pair_inp})
     inner.t = {name}({inp}=inner.s.outputs[{out!r}])
     return inner.t.outputs[{out!r}]
 """
+    if pair_module == "mignodes.foo":
+        foo += group
+    else:
+        if module == "mignodes.foo":
+            bar += f"from mignodes.foo import {name}\n"
+        bar += group
     (package / "foo.py").write_text(foo)
     (package / "bar.py").write_text(bar)
     (root / "othernodes.py").write_text(
         HEADER + _function_node("Static", "energy", "energy")
     )
+    # A rewrite of the same size within a second would reuse stale bytecode.
+    for cache in (root / "__pycache__", package / "__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
+    importlib.invalidate_caches()
     forget_library()
 
 

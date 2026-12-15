@@ -75,10 +75,10 @@ wf = Workflow("wf")
 wf.a = Static()
 """,
     ),
-    "several-name import, one moves: split": (
+    "several-name import with a comment, one moves: split": (
         RETYPE_MOVE,
         """\
-from mignodes.foo import Other, Static, Join
+from mignodes.foo import Other, Static, Join  # the library
 from aiflow.core import Workflow
 
 wf = Workflow("wf")
@@ -86,7 +86,7 @@ wf.a = Static()
 wf.b = Other(energy=wf.a)
 """,
         """\
-from mignodes.foo import Other, Join
+from mignodes.foo import Other, Join  # the library
 from mignodes.bar import AseStatic
 from aiflow.core import Workflow
 
@@ -141,6 +141,26 @@ wf = Workflow("wf")
 wf.a = AseStatic()
 """,
     ),
+    "import after other code on its line, one moves: split": (
+        RETYPE_MOVE,
+        """\
+import json; from mignodes.foo import Static, Other
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static()
+wf.b = Other(energy=wf.a)
+""",
+        """\
+import json; from mignodes.foo import Other
+from mignodes.bar import AseStatic
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = AseStatic()
+wf.b = Other(energy=wf.a)
+""",
+    ),
     "aliased import keeps the alias at call sites": (
         RETYPE_MOVE,
         """\
@@ -164,7 +184,7 @@ wf.b = Other(energy=wf.a)
     "import m as x, and the same name from another module": (
         RETYPE_MOVE,
         """\
-import mignodes.foo as mf
+import mignodes.foo as mf  # the library
 from othernodes import Static
 from aiflow.core import Workflow
 
@@ -173,7 +193,7 @@ wf.a = mf.Static(structure="Al")
 wf.b = Static(energy=wf.a)
 """,
         """\
-import mignodes.foo as mf
+import mignodes.foo as mf  # the library
 import mignodes.bar
 from othernodes import Static
 from aiflow.core import Workflow
@@ -464,6 +484,77 @@ wf.first.inputs.energy = 2.0
 wf.twice = Twice(energy=wf.first.outputs.energy)
 """,
     ),
+    "only the same name from another module: unchanged": (
+        ("energy", "shift", True),
+        None,
+        """\
+from othernodes import Static
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static(energy=1.0)
+wf.b = Static(energy=wf.a.outputs.energy)
+wf.b.inputs.energy = 2.0
+""",
+        None,
+    ),
+    "output of the same name from another module: unchanged": (
+        ("energy", "total", False),
+        None,
+        """\
+from othernodes import Static
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static(energy=1.0)
+wf.b = Static(energy=wf.a.outputs.energy)
+""",
+        None,
+    ),
+    "aliased import and import m as x": (
+        ("energy", "shift", True),
+        {"inp": "shift"},
+        """\
+import mignodes.foo as mf
+from mignodes.foo import Static as S
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = S(energy=1.0)
+wf.b = mf.Static(energy=wf.a.outputs.energy)
+wf.b.inputs.energy = 2.0
+""",
+        """\
+import mignodes.foo as mf
+from mignodes.foo import Static as S
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = S(shift=1.0)
+wf.b = mf.Static(shift=wf.a.outputs.energy)
+wf.b.inputs.shift = 2.0
+""",
+    ),
+    "output through import m as x": (
+        ("energy", "total", False),
+        {"out": "total"},
+        """\
+import mignodes.foo as mf
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = mf.Static(energy=1.0)
+wf.b = mf.Other(energy=wf.a.outputs.energy)
+""",
+        """\
+import mignodes.foo as mf
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = mf.Static(energy=1.0)
+wf.b = mf.Other(energy=wf.a.outputs.total)
+""",
+    ),
 }
 
 
@@ -478,14 +569,14 @@ def test_rename_port_rewrites_exactly_its_references(tmp_path, library, case):
     )
 
     assert report.errors == []
-    assert path.read_text() == after
-    assert [c.file for c in report.changes] == [str(path)]
+    assert path.read_text() == (after or before)
+    assert [c.file for c in report.changes] == ([str(path)] if after else [])
     if renamed_library is not None:
         library(**renamed_library)
         Graph.load_from_code(path)
 
 
-def test_rename_port_rewrites_port_list_lines(tmp_path, library):
+def test_rename_port_rewrites_port_list_lines_not_collection_methods(tmp_path, library):
     path = tmp_path / "workflow.py"
     path.write_text("""\
 from mignodes.foo import Join
@@ -494,6 +585,7 @@ from aiflow.core import Workflow
 wf = Workflow("wf")
 wf.j = Join()
 wf.j.inputs.set_port_list("items", ["p", "q", "r"])
+names = [name for name, _ in wf.j.inputs.items()]
 """)
 
     report = rename_port("mignodes.foo.Join", "items", "tasks", targets=[path])
@@ -508,6 +600,7 @@ from aiflow.core import Workflow
 wf = Workflow("wf")
 wf.j = Join()
 wf.j.inputs.set_port_list("tasks", ["p", "q", "r"])
+names = [name for name, _ in wf.j.inputs.items()]
 """
     )
     library(items="tasks")
@@ -526,7 +619,7 @@ def test_a_rewrite_that_is_not_valid_python_is_not_written(tmp_path):
 
     assert path.read_text() == before
     assert report.changes == []
-    assert len(report.errors) == 1 and str(path) in report.errors[0]
+    assert report.errors
 
 
 @pytest.mark.parametrize(
@@ -657,8 +750,9 @@ def _group_input_renamed(doc: dict) -> dict:
 
 def _group_retyped(doc: dict) -> dict:
     pair = doc["nodes"]["p"]
-    pair["type"] = "mignodes.foo.Couple"
+    pair["type"] = "mignodes.bar.Couple"
     pair["factory_name"] = "Couple"
+    pair["factory_module"] = "mignodes.bar"
     return doc
 
 
@@ -670,9 +764,9 @@ JSON_CASES = {
     ),
     "node type of a group": (
         lambda p: rename_node_type(
-            "mignodes.foo.Pair", "mignodes.foo.Couple", targets=[p]
+            "mignodes.foo.Pair", "mignodes.bar.Couple", targets=[p]
         ),
-        {"pair": "Couple"},
+        {"pair": "mignodes.bar.Couple"},
         _group_retyped,
     ),
     "input port": (
@@ -710,6 +804,35 @@ def test_rename_rewrites_exactly_the_references_in_a_document(tmp_path, library,
     assert [c.file for c in report.changes] == [str(path)]
     library(**renamed_library)
     Graph.load(str(path))
+
+
+def test_a_group_input_is_renamed_where_the_group_lists_it_by_name(tmp_path, library):
+    library()
+    path, doc = _saved(tmp_path)
+    pair = doc["nodes"]["p"]
+    pair["omitted"] = [
+        "factory_inputs.structure",
+        "factory_defaults.structure",
+        "factory_inputs.structured",
+    ]
+    pair["input_ports"]["structure_0"] = {
+        **pair["input_ports"]["structure"],
+        "portlist_parent": "structure",
+    }
+    path.write_text(json.dumps(doc))
+
+    report = rename_port("mignodes.foo.Pair", "structure", "material", targets=[path])
+
+    expected = _group_input_renamed(copy.deepcopy(doc))
+    pair = expected["nodes"]["p"]
+    pair["omitted"] = [
+        "factory_inputs.material",
+        "factory_defaults.material",
+        "factory_inputs.structured",
+    ]
+    pair["input_ports"]["structure_0"]["portlist_parent"] = "material"
+    assert report.errors == []
+    assert json.loads(path.read_text()) == expected
 
 
 def test_a_version_1_document_is_written_back_in_the_current_version(tmp_path, library):

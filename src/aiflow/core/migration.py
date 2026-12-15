@@ -138,8 +138,14 @@ class _Source:
     def line_start(self, node: ast.AST) -> int:
         return self._line_starts[node.lineno - 1]
 
-    def indent(self, node: ast.AST) -> str:
-        return self.data[self.line_start(node) : self.start(node)].decode("utf-8")
+    def insert_line_after(self, node: ast.AST, line: str) -> Edit:
+        """The edit that puts *line* after the last line of *node*, past any
+        trailing comment, indented like the line *node* starts on."""
+        first = self.data[self.line_start(node) : self.start(node)].decode("utf-8")
+        indent = first[: len(first) - len(first.lstrip())]
+        at = self._line_starts[node.end_lineno]
+        before = "" if self.data[:at].endswith((b"\n", b"\r")) else "\n"
+        return (at, at, f"{before}{indent}{line}\n")
 
     def apply(self, edits: list[Edit]) -> str:
         """The text with each ``(start, end, replacement)`` byte span replaced.
@@ -231,8 +237,7 @@ def _from_import_edits(
     # them from the new module on the next line.
     edits = [_cut_alias(src, stmt.names, i, moving) for i in range(len(stmt.names))]
     edits = [edit for edit in edits if edit is not None]
-    end = src.end(stmt)
-    edits.append((end, end, f"\n{src.indent(stmt)}{_import_from(new_path, moving)}"))
+    edits.append(src.insert_line_after(stmt, _import_from(new_path, moving)))
     return edits
 
 
@@ -298,8 +303,7 @@ def _retype_source(text: str, old_path: str, new_path: str) -> str:
                 if not added_import:
                     added_import = True
                     stmt = imports.statements[_dotted(node).partition(".")[0]]
-                    end = src.end(stmt)
-                    edits.append((end, end, f"\n{src.indent(stmt)}import {new_module}"))
+                    edits.append(src.insert_line_after(stmt, f"import {new_module}"))
             edits.append((src.start(node), src.end(node), f"{module_ref}.{new_name}"))
     return src.apply(edits)
 
@@ -430,7 +434,11 @@ class _PortReferences(ast.NodeVisitor):
         self.edits.append((base_end, self.src.end(node), tail))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == self.old and self._is_ports(node.value):
+        # `n.inputs.items` is the collection's method, never a port of that name.
+        from .graph_to_workflow import port_reference
+
+        is_port = port_reference("", self.direction, self.old).endswith(f".{self.old}")
+        if is_port and node.attr == self.old and self._is_ports(node.value):
             self._rename_reference(node)
         self.generic_visit(node)
 
@@ -525,7 +533,14 @@ def _rename_port_in_document(
                 "factory_defaults",
             ):
                 rename_key(e.get(key))
-            rename_item(e.get("omitted"))
+            omitted = e.get("omitted", [])
+            for i, item in enumerate(omitted):
+                key, _, name = item.rpartition(".")
+                if name == old and key in ("", "factory_inputs", "factory_defaults"):
+                    omitted[i] = f"{key}.{new}" if key else new
+            for port in e.get("input_ports", {}).values():
+                if port.get("portlist_parent") == old:
+                    port["portlist_parent"] = new
 
     def child_ports(e: dict) -> None:
         """A group's references to the port on its children of the class."""
