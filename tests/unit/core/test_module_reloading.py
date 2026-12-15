@@ -11,6 +11,10 @@ import pytest
 
 import aiflow
 from aiflow.core import Graph, get_node_from_path
+from aiflow.core.workflow_to_graph import (
+    workflow_code_to_graph,
+    workflow_code_to_graph_and_run,
+)
 
 # Create a temporary test module
 TEST_MODULE_CODE = """
@@ -205,9 +209,150 @@ class TestEdgeCases:
         assert node2 is not None
 
 
-# Each case runs in a child process: a reload replaces classes in place, and
-# load_from_code(force_module_reload=True) today reloads aiflow.core itself,
-# which would leave stale classes behind for every later test.
+@pytest.fixture
+def node_package(tmp_path, monkeypatch):
+    """A package that re-exports a node of one of its modules, and a group of
+    that node; calling the fixture rewrites the node to return *result*."""
+    package = tmp_path / "reload_package"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "from reload_package.nodes import Answer\n"
+        "from reload_package.a_group import Grouped\n"
+    )
+    # Sorts before the module it depends on.
+    (package / "a_group.py").write_text(
+        "from aiflow.core import Workflow, group_node\n"
+        "from reload_package.nodes import Answer\n"
+        '@group_node("answer")\n'
+        "def Grouped():\n"
+        "    wf = Workflow('inner')\n"
+        "    wf.n = Answer()\n"
+        "    return wf.n\n"
+    )
+    (package / "only_group.py").write_text(
+        "from reload_package.a_group import Grouped\n"
+    )
+
+    def write(result):
+        (package / "nodes.py").write_text(
+            "from aiflow.core import as_function_node\n"
+            '@as_function_node("answer")\n'
+            f"def Answer(): return {result!r}\n"
+        )
+
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.delenv("PYIRONFLOW_RELOAD_MODULES", raising=False)
+    yield write
+    for name in [n for n in sys.modules if n.startswith("reload_package")]:
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize(
+    "imports, node",
+    [
+        ("from reload_package.nodes import Answer", "Answer"),
+        ("from reload_package import Answer", "Answer"),
+        ("from reload_package import nodes", "nodes.Answer"),
+        ("import reload_package.nodes as nodes", "nodes.Answer"),
+        ("from reload_package import Grouped", "Grouped"),
+        ("from reload_package.only_group import Grouped", "Grouped"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flag, env, reloaded",
+    [
+        (True, "false", True),
+        (False, "true", False),
+        (None, "true", True),
+        (None, "false", False),
+    ],
+)
+def test_loading_code_reloads_the_node_modules_it_imports(
+    node_package, monkeypatch, imports, node, flag, env, reloaded
+):
+    """Whichever way the code imports them, by the argument or, without one, by
+    the environment; the graph carries the argument."""
+    monkeypatch.setenv("PYIRONFLOW_RELOAD_MODULES", env)
+    code = f"{imports}\nfrom aiflow.core import Workflow\nwf = Workflow('w')\nwf.n = {node}()"
+    node_package("old")
+    workflow_code_to_graph(code, force_module_reload=False)
+    node_package("newer")
+
+    graph = workflow_code_to_graph(code, force_module_reload=flag)
+
+    assert graph.run()["n"]["answer"] == ("newer" if reloaded else "old")
+    assert graph.force_module_reload is flag
+
+
+def test_loading_and_running_code_applies_force_module_reload(node_package):
+    """The GUI's run action loads with the session's setting."""
+    code = "from reload_package import Answer\nfrom aiflow.core import Workflow\nwf = Workflow('w')\nwf.n = Answer()"
+    node_package("old")
+    workflow_code_to_graph(code, force_module_reload=False)
+    node_package("newer")
+
+    graph, result, _ = workflow_code_to_graph_and_run(code, force_module_reload=True)
+
+    assert result["n"]["answer"] == "newer"
+    assert graph.force_module_reload is True
+
+
+_LIBRARIES_CASE = """
+import sys
+
+import numpy
+from aiflow.core.stdlib.utilities import ListOf
+from aiflow.core.workflow_to_graph import workflow_code_to_graph
+
+def library_objects():
+    return {
+        (name, key): id(value)
+        for name, module in list(sys.modules.items())
+        if name.partition(".")[0] in ("aiflow", "numpy")
+        for key, value in list(vars(module).items())
+        if isinstance(value, type)
+    }
+
+before = library_objects()
+workflow_code_to_graph(
+    "import numpy\\n"
+    "from aiflow.core import Workflow\\n"
+    "from aiflow.core.node import as_function_node\\n"
+    "from aiflow.core.stdlib.utilities import ListOf\\n"
+    "wf = Workflow('w')\\n",
+    force_module_reload=True,
+)
+after = library_objects()
+replaced = [key for key in before if after.get(key) != before[key]]
+assert not replaced, replaced
+"""
+
+
+@pytest.mark.slow
+def test_loading_code_never_reloads_aiflow_or_other_libraries():
+    """A reloaded engine would not recognise the classes already in use.  In a
+    child process, which a reload can't leave with stale classes."""
+    child = subprocess.run(
+        [sys.executable, "-c", _LIBRARIES_CASE],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(Path(aiflow.__file__).parents[1])},
+    )
+    assert child.returncode == 0, child.stderr
+
+
+def test_a_file_path_is_no_node_path(tmp_path, caplog):
+    """Like any path that cannot be imported, it gives ``None`` and logs why."""
+    path = tmp_path / "node.py"
+    path.write_text("x = 1\n")
+
+    assert get_node_from_path(str(path)) is None
+    assert str(path) in caplog.text
+
+
+# Each case runs in a child process: a reload replaces classes in place, which
+# would leave stale ones behind for every later test.
 _RELOAD_CASE = """
 import sys
 from pathlib import Path
@@ -238,12 +383,6 @@ if loader == "load":
     assert loaded.force_module_reload is flag
 """
 
-_NO_RELOAD = pytest.mark.xfail(
-    strict=True,
-    reason="Graph.load_from_code ignores force_module_reload=True for the "
-    "workflow's imports and reloads aiflow.core instead (#108)",
-)
-
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
@@ -252,7 +391,7 @@ _NO_RELOAD = pytest.mark.xfail(
         ("load", True),
         ("load", False),
         ("load", None),
-        pytest.param("load_from_code", True, marks=_NO_RELOAD),
+        ("load_from_code", True),
         ("load_from_code", False),
         ("load_from_code", None),
     ],

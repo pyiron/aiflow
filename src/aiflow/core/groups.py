@@ -22,7 +22,7 @@ import logging
 from functools import wraps
 from typing import Any
 
-from .node import GroupNode, Node, Port
+from .node import GroupNode, Node, Port, _claim_for_main
 from .ports import (
     NotData,
     PortList,
@@ -250,6 +250,7 @@ class WorkflowGroupFactory:
         input_aliases: list[str],
         output_aliases: list[str],
     ):
+        _claim_for_main(fn)
         self._fn = fn
         self.group_name = group_name
         self.input_aliases = input_aliases
@@ -413,10 +414,7 @@ class WorkflowGroupFactory:
         wg._factory_module = self._fn.__module__
         # A factory defined inside a function cannot be imported from its module.
         wg._factory_nested = "<locals>" in self._fn.__qualname__
-        # exec()'d factory functions have __module__=None; normalise so that
-        # the stored _module_path is consistent with notebook-defined groups.
-        _fn_module = self._fn.__module__ or "__main__"
-        wg._module_path = f"{_fn_module}.{self.group_name}"
+        wg._module_path = f"{self._fn.__module__}.{self.group_name}"
         try:
             _src = _inspect.getsource(self._fn)
             wg._factory_source = _src

@@ -21,7 +21,7 @@ import pytest
 from aiflow.ai.harness import Usage
 from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
-from aiflow.core import Workflow
+from aiflow.core import Graph, Workflow
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
@@ -2074,13 +2074,14 @@ def test_the_benchmark_workflow_files_are_found():
     assert {p.stem for p in WORKFLOW_FILES} == {
         "workflow_agent_benchmark",
         "workflow_agent_benchmark_compact",
+        "workflow_agent_benchmark_group",
         "workflow_agent_benchmark_repeating",
     }
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda p: p.stem)
 def test_every_benchmark_workflow_file_builds_its_graph(path):
-    assert isinstance(_load_workflow(path.stem).wf, Workflow)
+    assert Graph.load_from_code(path).nodes
 
 
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
@@ -2151,20 +2152,6 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     assert "store" not in wf.agent_scratch.inputs.keys()
 
 
-def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
-    # ``wf`` is the name _extract_graph picks first: it must be the
-    # RunBenchmarkSuite workflow so the GUI opens with a ``repeats`` port.
-    # BenchmarkSuite (the non-repeating group) has no ``repeats`` port, so
-    # checking for that port distinguishes the two without caring about the
-    # concrete node type (RunBenchmarkSuite is now a GroupNode itself).
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    node = compact.wf.benchmark
-    assert "repeats" in node.inputs.keys(), (
-        "compact.wf.benchmark must be RunBenchmarkSuite (which has a `repeats` "
-        "port), not BenchmarkSuite — the GUI loads `wf` first"
-    )
-
-
 def test_the_compact_canvas_wf_exposes_repeats_port(bench_nodes):
     compact = _load_workflow("workflow_agent_benchmark_compact")
     node = compact.wf.benchmark
@@ -2198,15 +2185,15 @@ def test_the_repeating_canvas_runs_the_suite_on_slurm_into_the_report(bench_node
         assert ("suite", sink, "max_repairs") in wiring
 
 
-def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
+def test_the_group_canvas_survives_expand_and_collapse(bench_nodes):
     # Expanding inlines the group's children into the parent graph by label,
     # so a label shared with a node already on the canvas drops the child and
     # re-points its edges at the group node itself.  Collapsing then removes
     # every child label — including the group's own — leaving edges with no
     # source, which the GUI reports as "Graph contains cycles".  That is what
     # clicking expand and then collapse used to do here.
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    graph = compact.wf_group._graph
+    canvas = _load_workflow("workflow_agent_benchmark_group")
+    graph = canvas.wf._graph
     outer = set(graph.nodes)
     inner = set(graph.nodes["benchmark"].subgraph.nodes)
     assert not (outer & inner), "a shared label is silently destructive"
@@ -2221,9 +2208,9 @@ def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
         graph.topological_sort()
 
 
-def test_the_compact_canvas_group_is_three_wired_nodes(bench_nodes):
-    compact = _load_workflow("workflow_agent_benchmark_compact")
-    graph = compact.wf_group._graph
+def test_the_group_canvas_is_three_wired_nodes(bench_nodes):
+    canvas = _load_workflow("workflow_agent_benchmark_group")
+    graph = canvas.wf._graph
 
     assert set(graph.nodes) == {"benchmark", "report", "figure"}
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}

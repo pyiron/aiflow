@@ -3104,8 +3104,9 @@ class Graph:
         *store*."""
         from .workflow_to_graph import workflow_code_to_graph
 
-        code = expand_user_path(path).read_text(encoding="utf-8")
-        graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
+        graph = workflow_code_to_graph(
+            expand_user_path(path), force_module_reload=force_module_reload
+        )
         graph.store = store
         return graph
 

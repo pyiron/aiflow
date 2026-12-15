@@ -5,7 +5,9 @@ The node library for the aiflow-vs-from-scratch benchmark: every node the
 experiment is built from, independent of any particular wiring of them.
 
 ``workflows/workflow_agent_benchmark`` assembles these into the canvas graph,
-and ``workflows/workflow_agent_benchmark_compact`` into the two-node version.
+and ``workflows/workflow_agent_benchmark_compact`` (with ``RunBenchmarkSuite``) and
+``workflows/workflow_agent_benchmark_group`` (with ``BenchmarkSuite``) into the
+three-node versions.
 Import from here when writing a graph of your own.  The nodes are defined by
 role in :mod:`.setup`, :mod:`.agent`, :mod:`.report` and :mod:`.suite`, and
 delegate their work to the other modules of :mod:`aiflow_evals`.

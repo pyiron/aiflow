@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from .gui import PyironFlow
 
 
-#: Variable names ``workflow_code_to_graph`` looks for when extracting a graph.
+#: Variable names that mark a ``.py`` file as a workflow before it is run.
 _WORKFLOW_VARIABLE_NAMES = frozenset({"wf", "graph", "workflow", "g"})
 
 #: Human-readable names for the credential slots, for status messages.
