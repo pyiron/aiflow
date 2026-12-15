@@ -55,7 +55,7 @@ import logging
 import threading
 import weakref
 
-from aiflow.core.identity import get_hash
+from aiflow.core.identity import Keys
 from aiflow.core.result_store import (
     STATUS_INCOMPLETE,
     STATUS_SUBMITTED,
@@ -162,14 +162,17 @@ def is_recoverable_executor(executor) -> bool:
     return hasattr(executor, "info") and hasattr(executor, "future_queue")
 
 
-def recovery_hash(node, node_hash: str | None = None) -> str | None:
+def recovery_hash(
+    node, node_hash: str | None = None, keys: Keys | None = None
+) -> str | None:
     """The structural hash of *node*, or ``None`` if it cannot be computed.
 
     A node holding an input that cannot be hashed must still run — it simply
     runs without recovery, exactly as it did before this module existed.  Prefer
     a caller-supplied *node_hash*: :meth:`Graph._execute_nodes` pins the
     pre-execution hash for nodes that mutate their inputs while running, and
-    that pinned value is the one the next run will look up.
+    that pinned value is the one the next run will look up.  Otherwise the key
+    comes from *keys*, the run's, or a fresh :class:`Keys`.
     """
     if node_hash is not None:
         return node_hash
@@ -177,7 +180,7 @@ def recovery_hash(node, node_hash: str | None = None) -> str | None:
     if pinned is not None:
         return pinned
     try:
-        return get_hash(node)
+        return (keys or Keys()).of(node)
     except Exception:
         logger.debug(
             "No recovery hash for '%s'; falling back to executorlib's own "
@@ -1579,15 +1582,17 @@ class RunNode:
     between a graph and its copies, and the GUI runs a copy.
 
     ``enclosing`` is the run node that was current when this one was published:
-    the GroupNode whose subgraph this run belongs to, if any.
+    the GroupNode whose subgraph this run belongs to, if any.  ``keys`` are the
+    run's :class:`~aiflow.core.identity.Keys`, which a sweep keys its cells with.
 
     Hashes are computed on first use; most nodes never ask.
     """
 
-    def __init__(self, graph, node, store, enclosing=None):
+    def __init__(self, graph, node, store, keys, enclosing=None):
         self.graph = graph
         self.node = node
         self.store = store
+        self.keys = keys
         self.enclosing = enclosing
         self._hash = None
         self._executor_hash = None
@@ -1595,7 +1600,7 @@ class RunNode:
     @property
     def node_hash(self) -> str | None:
         if self._hash is None:
-            self._hash = recovery_hash(self.node)
+            self._hash = recovery_hash(self.node, keys=self.keys)
         return self._hash
 
     @property
@@ -1606,7 +1611,7 @@ class RunNode:
                 if edge.target == self.node.label and edge.targetHandle == "executor":
                     source = self.graph.nodes.get(edge.source)
                     if source is not None:
-                        self._executor_hash = recovery_hash(source)
+                        self._executor_hash = recovery_hash(source, keys=self.keys)
                     break
         return self._executor_hash
 
@@ -1639,11 +1644,11 @@ def resolve_recording(graph) -> bool:
 
 
 @contextlib.contextmanager
-def publish_run_node(graph, node, store):
-    """Publish *node* as the one *graph* is executing into *store*, for the
-    duration."""
+def publish_run_node(graph, node, store, keys):
+    """Publish *node* as the one *graph* is executing into *store*, with the
+    run's *keys*, for the duration."""
     previous = getattr(_active, "run_node", None)
-    _active.run_node = RunNode(graph, node, store, enclosing=previous)
+    _active.run_node = RunNode(graph, node, store, keys, enclosing=previous)
     try:
         yield
     finally:

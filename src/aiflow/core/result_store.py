@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from aiflow.core.identity import get_hash
+from aiflow.core.identity import Keys
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.core.storage.outputs import load_outputs, store_node_outputs
@@ -235,11 +235,15 @@ def run_cached(
     store_all: bool = False,
     record: bool = True,
     logger=None,
+    keys: Keys | None = None,
+    inputs: dict | None = None,
 ) -> bool:
     """Restore *node* from *store*, or run *execute* and save the result.
 
-    The node's key, :func:`aiflow.core.get_hash`, is taken once, before it
-    runs, and pinned on ``node._pre_exec_hash`` (an executor's cache uses it
+    The node's key, from the run's *keys* (a fresh
+    :class:`~aiflow.core.identity.Keys` without), with *inputs* in place of
+    those ports' values (:meth:`~aiflow.core.identity.Keys.of`), is taken
+    once, before it runs, and pinned on ``node._pre_exec_hash`` (an executor's cache uses it
     too).  A node that keeps its outputs (its ``store`` input, or
     *store_all*) is restored from the store when the store has them, or
     skipped when :func:`would_restore` says a row stands in for it.
@@ -260,6 +264,8 @@ def run_cached(
         store_all=store_all,
         record=record,
         logger=logger,
+        keys=keys,
+        inputs=inputs,
     )
     if save is None:
         return True
@@ -276,6 +282,8 @@ def start_cached(
     store_all: bool = False,
     record: bool = True,
     logger=None,
+    keys: Keys | None = None,
+    inputs: dict | None = None,
 ) -> Callable[[], None] | None:
     """:func:`run_cached` up to the point where the node would execute.
 
@@ -292,7 +300,7 @@ def start_cached(
     key = None
     if stores or records or _has_executor(node):
         try:
-            key = get_hash(node)
+            key = (keys or Keys()).of(node, inputs)
         except Exception:
             if stores or records:
                 _warn(logger, "Could not compute the storage key of '%s'", node.label)

@@ -718,6 +718,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and writes a port renamed to a Python keyword in the bracket form
   (`n.inputs["class"]`, `Node(**{"class": ...})`).  In the database, renaming
   an output now also renames it in the inputs connected to it.
+- A run computes each node's cache key once.  The key of a node with many
+  paths to its sources (a chain of diamonds) took time exponential in their
+  number, so a run of such a graph with a store never finished; keys are
+  unchanged.
 - **The assistant's `load_workflow` reads only workflow files.**  A name is
   looked up in the workflow directories (the workflow path and the extra ones,
   as `list_saved_workflows` lists them) and loads only if the file resolves to

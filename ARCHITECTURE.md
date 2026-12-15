@@ -58,7 +58,11 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   is pickle and copy state, not a save format.
 - **Identity**: `identity.py` (`get_hash`) hashes a JSON form of the node: its
   module path, version, inputs and the hashes of the nodes its connected inputs
-  come from; the `store`, `executor` and `debug` ports are left out.
+  come from; the `store`, `executor` and `debug` ports are left out.  It is the
+  one place any key or `"<key>@<handle>"` reference comes from.  A run creates
+  one `Keys`, shared by everything in it that asks for a key (the trim of the
+  work list, the store lookup, the sweep's cells, the queue), so each node's key
+  is computed once per run; a bare `get_hash` takes a fresh one.
 - **Execution**: `cancellation.py` (`ForkExecutor`, `run_external`,
   `GraphCancelled`) imports no other core module; `remote_cache.py` submits to
   executorlib and queues and watches queued jobs (`NodeSubmitted`,

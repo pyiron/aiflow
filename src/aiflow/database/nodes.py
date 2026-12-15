@@ -300,10 +300,10 @@ def GetHash(node: Node):
     """
     Get the hash of a node
     """
-    from aiflow.core import get_hash
+    from aiflow.core.identity import Keys
 
     print("inputs: ", node.inputs)
-    hash = get_hash(node)
+    hash = Keys().of(node)
     return hash
 
 
