@@ -60,11 +60,7 @@ export interface FlowPanelProps {
   outputData: string;
   outputMime: string;
   onClear: () => void;
-  onRegenerateCode: (gs: "list" | "decorator", il: boolean) => void;
-  groupStyle: "list" | "decorator";
-  setGroupStyle: (v: "list" | "decorator") => void;
-  inlineLocalNodes: boolean;
-  setInlineLocalNodes: (v: boolean) => void;
+  onRegenerateCode: () => void;
   onOpenWorkflowFile?: (path: string) => void;
   /** Sends a backend command for a `data-pf-cmd` link in rendered markdown. */
   onRunCommand?: (cmd: string, arg: string) => void;
@@ -305,7 +301,6 @@ const ValidBadge: React.FC<{ status: ValidStatus; error: string | null }> = ({ s
 
 const FlowPanel: React.FC<FlowPanelProps> = ({
   outputData, outputMime, onClear, onRegenerateCode,
-  groupStyle, setGroupStyle, inlineLocalNodes, setInlineLocalNodes,
   onOpenWorkflowFile,
   onRunCommand,
   logData, onClearLog, logFilterLevel, onLogFilterChange,
@@ -704,8 +699,8 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   }, [selectedSubTab, mode, editedCode, descriptionText, logData, logFilterLevel, sourceMime, runOutputMime, outputData, activePort]);
 
   const handleRegenerate = useCallback(() => {
-    onRegenerateCode(groupStyle, inlineLocalNodes);
-  }, [onRegenerateCode, groupStyle, inlineLocalNodes]);
+    onRegenerateCode();
+  }, [onRegenerateCode]);
 
   const handleClearOutput = useCallback(() => {
     onClear();
@@ -735,10 +730,10 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   const handleSelectSubTab = useCallback((tab: FlowSubTab) => {
     // Auto-generate source code when Source tab is opened with nothing loaded yet
     if (tab === "source" && !hasSource) {
-      onRegenerateCode(groupStyle, inlineLocalNodes);
+      onRegenerateCode();
     }
     onSelectSubTab(tab);
-  }, [onSelectSubTab, onRegenerateCode, groupStyle, inlineLocalNodes, hasSource]);
+  }, [onSelectSubTab, onRegenerateCode, hasSource]);
 
   const handleFind = useCallback(() => {
     if (mode === "edit" || mode === "node") {
@@ -1107,9 +1102,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
           </div>
         )}
 
-        {/* SETTINGS sub-tab.  The code-generation controls used to sit in a
-            separate strip above the panel; they are inside the form's General
-            section now, so the sub-tab reads as one thing. */}
+        {/* SETTINGS sub-tab */}
         {selectedSubTab === "settings" && (
           <div style={{ flex: 1, overflow: "hidden", minHeight: 0, display: "flex" }}>
             <SettingsPanelInline
@@ -1119,11 +1112,6 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
               dbDefaults={dbDefaults}
               browseResult={browseResult}
               settingsStatus={settingsStatus}
-              groupStyle={groupStyle}
-              setGroupStyle={setGroupStyle}
-              inlineLocalNodes={inlineLocalNodes}
-              setInlineLocalNodes={setInlineLocalNodes}
-              onRegenerateCode={onRegenerateCode}
             />
           </div>
         )}

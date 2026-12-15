@@ -41,11 +41,6 @@ function renderPanel(overrides: Partial<React.ComponentProps<typeof SettingsPane
     dbPasswordStatus: null,
     browseResult: null,
     settingsStatus: null,
-    groupStyle: "decorator" as const,
-    setGroupStyle: jest.fn(),
-    inlineLocalNodes: true,
-    setInlineLocalNodes: jest.fn(),
-    onRegenerateCode: jest.fn(),
     ...overrides,
   };
   const utils = render(
@@ -476,18 +471,5 @@ describe("SettingsPanelInline — database", () => {
     expect(
       screen.getByText(/password authentication failed/),
     ).toBeInTheDocument();
-  });
-});
-
-describe("SettingsPanelInline — code generation", () => {
-  it("regenerates when the group style changes", () => {
-    const setGroupStyle = jest.fn();
-    const onRegenerateCode = jest.fn();
-    renderPanel({ setGroupStyle, onRegenerateCode });
-    fireEvent.change(screen.getByDisplayValue("groups as @decorator"), {
-      target: { value: "list" },
-    });
-    expect(setGroupStyle).toHaveBeenCalledWith("list");
-    expect(onRegenerateCode).toHaveBeenCalledWith("list", true);
   });
 });
