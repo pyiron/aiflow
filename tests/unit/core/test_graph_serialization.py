@@ -547,20 +547,26 @@ _PORT = {
 }
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
 @pytest.mark.parametrize("save", ["save", "save_as_code"])
 @pytest.mark.parametrize("place", PLACEMENTS)
-def test_a_value_the_format_cannot_write_is_not_dropped_silently(place, save, tmp_path):
+def test_a_value_the_format_cannot_write_is_not_dropped_silently(
+    place, save, existing, tmp_path
+):
     """Saving, as JSON or as code, refuses a value that can't be saved, naming
-    its port by the path of groups it sits in, and keeps the file that was
-    there; a caller that asks for the document without it (the database) gets
-    the omission listed."""
+    its port by the path of groups it sits in, before writing any file; a
+    caller that asks for the document without it (the database) gets the
+    omission listed."""
     graph = PLACEMENTS[place](object())
     target = tmp_path / "g"
-    target.write_text("before")
+    if existing:
+        target.write_text("before")
     with pytest.raises(UnsavableValue) as refused:
         getattr(graph, save)(target)
     assert refused.value.where == _PORT[place]
-    assert target.read_text() == "before"
+    assert [p.name for p in tmp_path.iterdir()] == (["g"] if existing else [])
+    if existing:
+        assert target.read_text() == "before"
 
     doc = graph_to_dict(graph, on_unsavable="omit")
     assert json.loads(json.dumps(doc)) == doc

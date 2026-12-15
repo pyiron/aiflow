@@ -7,7 +7,7 @@ The printed file loads back to the same workflow: these tests check that by
 loading or running what was printed, not by its text, except for the marker
 line and the docstring.  The round-trip corpus (``test_roundtrip_corpus.py``)
 covers values, labels and groups in both formats; refusing unsavable values is
-tested with the JSON format in ``test_graph_serialization.py``.
+tested in both formats in ``test_graph_serialization.py``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import pytest
 
 from aiflow.core import PortList, Workflow, as_function_node
 from aiflow.core.graph import Graph
-from aiflow.core.graph_format import graph_to_dict
+from aiflow.core.graph_format import FORMAT_VERSION, graph_to_dict
 from aiflow.core.graph_to_workflow import (
     PRINTED_MARKER,
     document_to_code,
@@ -87,7 +87,7 @@ def test_a_printed_file_starts_with_the_marker_and_the_description(tmp_path):
 
     code = path.read_text()
     assert code.splitlines()[0] == PRINTED_MARKER
-    assert "version 2" in PRINTED_MARKER
+    assert f"version {FORMAT_VERSION}" in PRINTED_MARKER
     assert Graph.load_from_code(path).description == description
     assert is_printed_by_aiflow(path)
     hand_written = tmp_path / "hand_written.py"
@@ -102,6 +102,8 @@ def _graph_of_every_kind():
     wf.local = _local(UpperBoundGroup(x=wf.grp, width=2.0))
     wf.nested = NestedEchoGroup(k=float("inf"))
     wf.ints = SumInts(a=1, b=2)
+    wf.defined = Mul(x=wf.ints, y=3.0)
+    wf.defined._module_path = "__main__.Mul"  # as if defined in a script
     return wf._graph
 
 
@@ -384,10 +386,10 @@ class TestLocalNodes(unittest.TestCase):
         exec(compile(code, "<generated>", "exec"), ns)
         self.assertEqual(ns["wf"].local.pull(), 2.0 + 1.0 + 2 + 1)
 
-    def test_a_local_node_keeps_its_source_through_black(self):
-        """The printed definition is the node's saved source, so formatting
-        the file leaves it as it was."""
-        black = pytest.importorskip("black")
+    def test_a_local_node_saved_as_code_reloads_with_its_source(self):
+        """save_as_code formats the file (with black, when installed) but
+        leaves the node's saved source as it was, so the node reloads as
+        saved."""
 
         @as_function_node('half')  # fmt: skip
         def _Halver(x: float = 0.0) -> float:
@@ -397,11 +399,13 @@ class TestLocalNodes(unittest.TestCase):
         wf = Workflow("quotes")
         wf.h = _Halver(x=3.0)
         wf.h._module_path = "__main__._Halver"
-        code = graph_to_workflow_code(wf._graph)
 
-        formatted = black.format_str(code, mode=black.Mode())
+        with tempfile.TemporaryDirectory() as td:
+            path = wf._graph.save_as_code(pathlib.Path(td) / "quotes.py")
+            reloaded = Graph.load_from_code(path)
 
-        self.assertIn("@as_function_node('half')", formatted)
+        self.assertEqual(graph_to_dict(reloaded), graph_to_dict(wf._graph))
+        self.assertEqual(reloaded.nodes["h"].pull(), 1.5)
 
 
 def _halves(x: float = 1.0):
@@ -414,11 +418,6 @@ def _halves(x: float = 1.0):
 
 
 class TestWorkflowSaveLoadCode(unittest.TestCase):
-    @pytest.mark.xfail(
-        strict=True,
-        raises=Exception,
-        reason="the code loader's as_function_node rejects isolate= (stage 06)",
-    )
     def test_a_node_made_by_calling_the_decorator_reloads(self):
         """With the labels the call gave it."""
         wf = Workflow("w")

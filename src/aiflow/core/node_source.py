@@ -120,17 +120,17 @@ def format_literal(value) -> str:
     return repr(value)
 
 
-def _decorator_line(node: Node, isolate: bool = True) -> str:
-    """The ``@as_function_node`` line that gives *node* its output labels and,
-    with *isolate*, its class's ``isolate`` switch."""
+def _decorator_line(node: Node) -> str:
+    """The ``@as_function_node`` line that gives *node* its output labels and
+    its class's ``isolate`` switch."""
     labels = list(node.outputs.ports)
     args = repr(labels[0] if len(labels) == 1 else labels)
-    if isolate and getattr(type(node), "_isolate_default", False):
+    if getattr(type(node), "_isolate_default", False):
         args += ", isolate=True"
     return f"@as_function_node({args})"
 
 
-def _stub_source_from_node(node: Node, isolate: bool = True) -> str:
+def _stub_source_from_node(node: Node) -> str:
     """
     Build a valid ``@as_function_node`` stub for *node* when the original
     source is unavailable (e.g. defined in exec()'d or dynamic code).
@@ -166,7 +166,7 @@ def _stub_source_from_node(node: Node, isolate: bool = True) -> str:
     func_name = node.__class__.__name__
 
     lines = [
-        _decorator_line(node, isolate),
+        _decorator_line(node),
         f"def {func_name}({param_str}):",
         "    # Source unavailable — re-implement this function.",
         f'    raise NotImplementedError("{func_name}: source could not be recovered")',
@@ -174,21 +174,17 @@ def _stub_source_from_node(node: Node, isolate: bool = True) -> str:
     return "\n".join(lines)
 
 
-def node_definition(node: Node, isolate: bool = True) -> str:
+def node_definition(node: Node) -> str:
     """The definition of *node*'s class, or a stub with its ports when the source
-    is unavailable (dynamic code).
-
-    ``isolate=False`` leaves the switch out of a decorator line written here: the
-    code loader's ``as_function_node`` doesn't accept it.
-    """
+    is unavailable (dynamic code)."""
     source = _get_node_source(node)
     if source is None:
-        return _stub_source_from_node(node, isolate)
+        return _stub_source_from_node(node)
     source = source.strip()
     first = _parse(source).body[:1]
     if first and isinstance(first[0], ast.FunctionDef) and not first[0].decorator_list:
         # The decorator was called on the function: as_function_node(...)(func).
-        return f"{_decorator_line(node, isolate)}\n{source}"
+        return f"{_decorator_line(node)}\n{source}"
     return source
 
 

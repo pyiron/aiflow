@@ -32,6 +32,7 @@ defined in a script or built in the GUI, a factory printed from its subgraph.
 from __future__ import annotations
 
 import ast
+import json
 import keyword
 import os
 import re
@@ -71,6 +72,17 @@ def is_printed_by_aiflow(path: str | os.PathLike) -> bool:
 # =========================================================================== #
 
 
+def _is_python_name(name: str) -> bool:
+    """Whether *name* written in source names *name*: an identifier, not a
+    keyword, and unchanged by the normalization Python applies to identifiers
+    (PEP 3131: ``ﬁ`` would name ``fi``)."""
+    return (
+        name.isidentifier()
+        and not keyword.iskeyword(name)
+        and unicodedata.normalize("NFKC", name) == name
+    )
+
+
 def port_reference(
     node_expr: str, direction: Literal["inputs", "outputs"], label: str
 ) -> str:
@@ -82,12 +94,8 @@ def port_reference(
     (``n.inputs["items"]``).
     """
     if (
-        label.isidentifier()
-        and not keyword.iskeyword(label)
+        _is_python_name(label)
         and not keyword.issoftkeyword(label)
-        # Python normalizes identifiers in source (PEP 3131): `n.inputs.ﬁ`
-        # would look up "fi".
-        and unicodedata.normalize("NFKC", label) == label
         # An instance, so that attributes set in __init__ count too.
         and not hasattr(PortCollection(None), label)
     ):
@@ -135,8 +143,9 @@ def document_to_code(doc: dict) -> str:
 
 
 def _docstring(text: str) -> str:
-    # Escaped where the text would end the literal or not survive as source;
-    # the loader strips the padding newlines.
+    # Escaped where the text would end the literal or not survive as source.
+    # The loader reads it with ast.get_docstring, which removes the padding
+    # newlines and also cleans the text (inspect.cleandoc).
     body = text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
     body = re.sub(
         "[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]",
@@ -170,6 +179,12 @@ def _value_source(data) -> tuple[str, frozenset[str]] | None:
     return to_source(value)
 
 
+def _same_encoding(a, b) -> bool:
+    """Whether two encoded values are the same value, also in type
+    (``0``, ``0.0`` and ``False`` differ)."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
 def _port_list_source(state: dict) -> str:
     """A ``PortList(...)`` call that recreates the declaration *state*."""
     parts = [f"[{', '.join(string_literal(label) for label in state['labels'])}]"]
@@ -186,14 +201,12 @@ def _call(callee: str, arguments: dict[str, str]) -> str:
     """``callee(name=expr, ...)``; a name that can't be a keyword argument
     (``or``) is passed through ``**{...}``."""
     plain = [
-        f"{name}={expr}"
-        for name, expr in arguments.items()
-        if name.isidentifier() and not keyword.iskeyword(name)
+        f"{name}={expr}" for name, expr in arguments.items() if _is_python_name(name)
     ]
     other = [
         f"{string_literal(name)}: {expr}"
         for name, expr in arguments.items()
-        if not (name.isidentifier() and not keyword.iskeyword(name))
+        if not _is_python_name(name)
     ]
     if other:
         plain.append(f"**{{{', '.join(other)}}}")
@@ -389,10 +402,19 @@ class _Printer:
             entry = nodes[label]
             callee = self._callee(entry)
             if "subgraph" in entry:
+                # A parameter at its factory default is not passed: the factory
+                # treats a passed value as set, also at the default.
+                defaults = entry.get("factory_defaults", {})
+                at_default = {
+                    name
+                    for name, port in entry.get("input_ports", {}).items()
+                    if name in defaults
+                    and _same_encoding(port.get("value"), defaults[name])
+                }
                 values = {
                     name: port["value"]
                     for name, port in entry.get("input_ports", {}).items()
-                    if "portlist" not in port
+                    if "portlist" not in port and name not in at_default
                 }
                 port_lists = {
                     name: port["portlist"]

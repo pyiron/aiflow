@@ -71,6 +71,21 @@ def _input_values(node) -> dict:
     }
 
 
+def _without_factory_sources(doc):
+    """*doc* without the saved source of each group factory: code prints a
+    factory defined in a script from its group's subgraph, so the reloaded
+    factory's source is the printed one."""
+    if isinstance(doc, dict):
+        return {
+            k: _without_factory_sources(v)
+            for k, v in doc.items()
+            if k not in ("factory_source", "factory_version")
+        }
+    if isinstance(doc, list):
+        return [_without_factory_sources(v) for v in doc]
+    return doc
+
+
 def _differences(a, b, path: str = "") -> list[str]:
     """Where *a* and *b* are not the same value, at any depth.  The same means
     equal and of the same type, so ``False``, ``0`` and ``0.0`` are three
@@ -518,6 +533,29 @@ wf.logic = LogicGroup(x=False, y=True)
 """
 
 
+_FILE_GROUP_VALUES = """
+import pathlib
+
+import numpy as np
+
+from aiflow.core import Workflow, group_node
+from fixtures.nodes import Echo
+
+
+@group_node("first", "second", "third")
+def ValuesGroup(limit=float("inf"), scale=float("inf")):
+    wf = Workflow("inner")
+    wf.first = Echo(value=limit, k=scale)
+    wf.second = Echo(value=pathlib.Path("data") / "in.txt", k=np.float64(1.5))
+    wf.third = Echo(value=np.array([[1.5, -2.0], [0.0, 3.0]]), k=float("-inf"))
+    return wf.first, wf.second, wf.third
+
+
+wf = Workflow("file_group_values")
+wf.grp = ValuesGroup(limit=np.int64(3))
+"""
+
+
 def _wf_from_code(code):
     """The workflow a workflow file holding *code* loads to."""
 
@@ -538,6 +576,7 @@ CORPUS = {
     "file_dataclass_node": _wf_from_code(_FILE_DATACLASS_NODE),
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
+    "file_group_values": _wf_from_code(_FILE_GROUP_VALUES),
     "file_node": _wf_from_code(_FILE_NODE),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
@@ -620,7 +659,10 @@ def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
 
     ok, diffs = graph_iso(wf._graph, wf2._graph)
     assert ok, diffs
-    assert not _differences(wf2._graph.to_dict(), wf._graph.to_dict())
+    docs = [w._graph.to_dict() for w in (wf2, wf)]
+    if fmt == "code":
+        docs = [_without_factory_sources(d) for d in docs]
+    assert not _differences(*docs)
     assert _hashes(wf2._graph) == _hashes(wf._graph)
     original = _results(wf)
     assert not _differences(_results(wf2), original)

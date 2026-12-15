@@ -33,10 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   takes `workflow_name` or `wf_var`.  A printed file starts with a marker line
   naming the document version (`PRINTED_MARKER`, `is_printed_by_aiflow`), writes
   values as the codec's expressions (`float("inf")`, `pathlib.Path(...)`,
-  `np.array(...)`), every set input including those at their default, ports
-  whose label is a keyword or a port-collection name in brackets
+  `np.array(...)`), every set input of a node including those at their
+  default (a group's call leaves out parameters at the factory's default),
+  ports whose label is a keyword or a port-collection name in brackets
   (`.outputs["or"]`), and the definitions of nodes defined in a script or
-  notebook as they were saved.  Older `.py` files still load.
+  notebook as they were saved.  Older `.py` files still load.  The sim-atlas
+  index identifies a group by a hash of its printed code, so every group's
+  identity in the index changes.
 - **`Graph.save_as_code` raises `aiflow.core.values.UnsavableValue`**, naming
   `node.port`, for a value it can't save, before writing anything; it used to
   write the value's `repr`, which did not load.
