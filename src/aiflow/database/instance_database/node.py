@@ -13,6 +13,7 @@ from aiflow.core.identity import (
     node_to_jsongroup,
 )
 from aiflow.core.node import GroupNode, Node
+from aiflow.core.ports import values_equal
 from aiflow.core.result_store import (
     STATUS_INCOMPLETE,
     STATUS_OUTPUTS_SKIPPED,
@@ -331,7 +332,7 @@ def store_node_in_database(
         if k not in node.inputs:
             continue
         val = node.inputs[k].value
-        if val == node.inputs[k].default:
+        if values_equal(val, node.inputs[k].default):
             continue
         if isinstance(val, (bool, int, float, str, type(None))):
             _reserved_vals[k] = val

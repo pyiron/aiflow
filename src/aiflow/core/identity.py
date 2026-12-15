@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 # A module reference, not ``from .node import Node``: aiflow.core.node imports
 # this module, so either may be imported first.
 from aiflow.core import node as _node
-from aiflow.core.ports import Port
+from aiflow.core.ports import Port, values_equal
 from aiflow.core.storage.generic import JSONGroup
 from aiflow.core.storage.reconstruction.util import get_type
 
@@ -307,7 +307,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
                     is_different = True
             else:
                 # Standard comparison for other types
-                is_different = v.value != v.default
+                is_different = not values_equal(v.value, v.default)
 
             # Handle special cases (None, empty collections, etc.)
             if is_different or v._has_explicit_default:

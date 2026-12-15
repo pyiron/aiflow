@@ -323,3 +323,43 @@ def ZeroDefaultGroup(x: object = 0):
     wf = Workflow("inner")
     wf.n = ZeroDefault(x=x)
     return wf.n
+
+
+# ── Values that cannot be compared with == in a boolean context ──────────────
+
+
+class _Unbool:
+    def __bool__(self):
+        raise ValueError("The truth value is ambiguous")
+
+
+class Ambiguous:
+    """A user value whose ``==`` and ``!=`` return something with no truth value,
+    as numpy arrays and pandas frames do."""
+
+    def __eq__(self, other):
+        return _Unbool()
+
+    def __ne__(self, other):
+        return _Unbool()
+
+    __hash__ = None
+
+
+@as_function_node("out")
+def Hold(obj: object = None):
+    out = obj
+    return out
+
+
+@as_function_node("out")
+def HoldNumber(x: object = 0):
+    out = x
+    return out
+
+
+@group_node("out")
+def HoldGroup(obj: object = None):
+    wf = Workflow("inner")
+    wf.h = Hold(obj=obj)
+    return wf.h
