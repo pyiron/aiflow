@@ -430,6 +430,11 @@ def node_namespace(node: Node) -> dict:
         if not inspect.isfunction(func):
             return {}
         return {**func.__globals__, **inspect.getclosurevars(func).nonlocals}
+    # A dataclass node keeps the globals it was defined in if its module's are
+    # not those, as for loaded workflow code.
+    defining = getattr(node, "_defining_globals", None)
+    if defining is not None:
+        return defining
     return _module_namespace(node.module_path.rpartition(".")[0])
 
 

@@ -45,8 +45,9 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   `groups.py`, `edge.py`.
 - **Graphs**: `graph.py` (`Graph`: run, pull, save and load, grouping),
   `workflow.py` (`Workflow`), `graph_utils.py`.
-- **Code ↔ graph**: `workflow_to_graph.py` (`workflow_code_to_graph`, which
-  `exec`s the code) and `graph_to_workflow.py` (`graph_to_workflow_code`).
+- **Code ↔ graph**: `workflow_to_graph.py` (`workflow_code_to_graph`) runs workflow
+  code as a fresh module with the real API and returns its one module-level graph;
+  `graph_to_workflow.py` (`graph_to_workflow_code`).
 - **Save format**: `graph_format.py` defines the document (`{"format":
   "aiflow.graph" | "aiflow.group", "version": 2, …}`), the one model of a saved
   workflow. It has one writer, one reader, and `upgrade` for older versions.
@@ -211,10 +212,11 @@ command line).
 - Values in saved workflows: the value codec (`values.py`). Rule: a value outside
   its set is refused at save, never written as `repr`. Tests:
   `tests/unit/core/test_values.py`.
-- Workflow code → graph: `workflow_code_to_graph` is the one loader;
-  `Graph.load_from_code` and `workflow_code_to_graph_and_run` (the GUI's run action)
-  call it. Rule: every entry point loads the same code into the same graph; tests:
-  `tests/unit/core/test_workflow_to_graph.py` (the `load` fixture).
+- Workflow code → graph: `workflow_code_to_graph` is the one loader; it runs code
+  with the real decorators, so a node defined in a workflow file is the same kind of
+  node as an imported one. `Graph.load_from_code` and `workflow_code_to_graph_and_run`
+  (the GUI's run action) call it. Rule: every entry point loads the same code into the
+  same graph; tests: `tests/unit/core/test_workflow_to_graph.py` (the `load` fixture).
 - Node identity: `get_hash`. Rule: a graph loaded from its file hashes like the
   graph that was saved, and a change to a hash is deliberate; tests:
   `tests/unit/core/test_hash_pins.py`.
@@ -280,3 +282,5 @@ command line).
   names shadow each other.
 - Fetched node source is written into the `custom_nodes` package and imported, never
   `exec`ed: only an import path survives saving and reloading.
+- Workflow code is loaded as a module with the real API, never with a patched
+  decorator: a second constructor drifts from the first.

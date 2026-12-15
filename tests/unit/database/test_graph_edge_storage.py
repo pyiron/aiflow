@@ -392,8 +392,7 @@ def test_recreate_node_from_source_with_unannotated_types():
     """_recreate_node_from_source must succeed even when type annotations
     reference names not in the exec namespace (e.g. pd.DataFrame, np.ndarray).
 
-    The fix: the source is compiled with 'from __future__ import annotations'
-    prepended so that all annotations are lazy strings and never evaluated at
+    The source is compiled with lazy annotations, which are never evaluated at
     function-definition time.
     """
     from aiflow.database.instance_database.node import _recreate_node_from_source
@@ -406,7 +405,7 @@ def test_recreate_node_from_source_with_unannotated_types():
     node, err = _recreate_node_from_source(source, "MyNode")
     assert node is not None, (
         f"_recreate_node_from_source returned None (error: {err}) — annotation "
-        "evaluation likely raised NameError despite the __future__ fix"
+        "evaluation likely raised NameError"
     )
     assert err is None, f"Expected no error, got: {err}"
     assert "x" in node.inputs.ports, "Reconstructed node must have 'x' input port"
@@ -428,7 +427,7 @@ def test_recreate_node_from_source_with_pandas_annotation():
     node, err = _recreate_node_from_source(source, "RelaxStructuresDataFrame")
     assert node is not None, (
         f"Failed to recreate node with pd.DataFrame annotation (error: {err}) — "
-        "ensure 'from __future__ import annotations' is prepended before exec"
+        "ensure its annotations are not evaluated when the source runs"
     )
     assert err is None
     assert "df" in node.inputs.ports

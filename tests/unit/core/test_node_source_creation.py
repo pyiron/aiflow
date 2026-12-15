@@ -38,6 +38,20 @@ def Adder(a: float, b: float):
         self.assertIn("a", node.inputs)
         self.assertIn("b", node.inputs)
         self.assertIn("result", node.outputs)
+        self.assertEqual(node._module_path, "__main__.Adder")
+
+    def test_an_annotation_the_source_does_not_import_is_kept_as_text(self):
+        """A stored definition comes without the imports of its file."""
+        source = """
+@as_function_node
+def Head(df: pd.DataFrame, n: int = 5):
+    head = df.head(n)
+    return head
+"""
+        node, err = create_node_from_source(source, "Head")
+        self.assertIsNone(err)
+        self.assertEqual(node.inputs["df"].type, "pd.DataFrame")
+        self.assertIs(node.inputs["n"].type, int)
 
     def test_as_function_node_can_execute(self):
         """Node created from source should produce correct output."""

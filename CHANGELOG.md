@@ -20,6 +20,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that names `node.port`, for a value it can't save, instead of listing the
   ports it would omit.  `Graph.to_dict` and `GroupNode.to_dict` raise it too;
   the database still stores such a group without the value.
+- **Workflow code loads as a real module, and must define exactly one
+  module-level `Workflow` or `Graph`**, under any name (the GUI's file browser
+  still opens only files that name it `wf`, `graph`, `workflow` or `g` as
+  workflows).  `Graph.load_from_code`,
+  `workflow_code_to_graph` and the GUI used to pick the variable named `wf`,
+  `graph`, `workflow` or `g`; code with no module-level graph, or several, is now
+  refused, naming what it defines.  The code no longer runs with names it didn't
+  import (`Node`, `group_node`, …), nor with an added `from __future__ import
+  annotations`: an annotation that names something undefined fails, as it does
+  when the file is run.  `workflow_code_to_graph` and `workflow_code_to_graph_and_run` also take a
+  path, and their `force_module_reload` is keyword-only.
+- **`force_module_reload` of `Graph.load_from_code` and `workflow_code_to_graph`
+  applies to the node modules the workflow imports** and is the loaded graph's
+  setting; without it, `PYIRONFLOW_RELOAD_MODULES` decides, as for imported
+  nodes.  aiflow itself is never reloaded.
+- **Hashes of dataclass nodes defined in a loaded workflow file change**: they
+  report the module `__main__`, like the same file run as a script, instead of
+  `builtins`, so their cached results are not found.  So do those of function
+  nodes whose `return` the loader labelled in its own way (`output_1` for an
+  unnamed value among named ones); a `return` with no name at all now needs
+  explicit output labels, as everywhere else.
+- **`get_node_from_path` no longer takes the path of a `.py` file**; that never
+  worked (it raised `TypeError`).  Such a path gives `None` with a logged error,
+  like any failed import.
+- **The compact benchmark canvas is two files**: the expandable group moved from
+  `evals/workflows/workflow_agent_benchmark_compact.py` (`wf_group`) to
+  `workflow_agent_benchmark_group.py`.
 - **Port types are resolved against the module that defines the node**
   (`aiflow.core.ports.resolve_port_types`), once per node class.  Under
   `from __future__ import annotations` a port annotated `np.ndarray`, `Atoms`
@@ -679,12 +706,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now says so instead of reporting the old canvas as loaded.
 - A node defined in a script, notebook or workflow file saves to JSON and loads
   as the node it was, not as a placeholder that can't run.  Saving warns when
-  its definition uses a name that is neither defined in it nor imported.  A
-  dataclass node defined in a workflow `.py` file is not covered yet.
+  its definition uses a name that is neither defined in it nor imported.
 - Exported code keeps the output labels of a node made by calling
   `as_function_node(...)` on a function, and imports names under their alias.
 - A node's `isolate` switch is saved to JSON, and a workflow with a group fed by
   another node, or a nested group left at its defaults, can be saved to JSON.
+- **Nodes defined in a workflow file accept `store=`, `executor=` and `debug=`**
+  after the file is loaded, like imported ones (#81), and dataclass nodes defined
+  there can be copied and pickled, unless a port holds an instance of the
+  dataclass.
+- **`Graph.load_from_code(force_module_reload=True)` picks up changed node
+  modules**; it used to reload `aiflow.core` instead (#108).
+- **`get_node_from_path` fails cleanly on a `.py` path** (#85).
 - **Deleting a chat can no longer remove every assistant session.**  The
   session directory named in a saved chat is deleted only if it is a direct
   child of `AI_STORAGE/sessions`; the sessions root itself and paths below a

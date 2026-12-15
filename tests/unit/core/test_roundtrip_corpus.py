@@ -26,12 +26,14 @@ the string ``"Node"``, which the self-edge injection in
 
 import tempfile
 import unittest
+from concurrent.futures import Executor
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from aiflow.core import Workflow, get_hash
+from aiflow.core import NotData, Workflow, get_hash
 from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
 from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
@@ -72,7 +74,14 @@ def _differences(a, b, path: str = "") -> list[str]:
     """Where *a* and *b* are not the same value, at any depth.  The same means
     equal and of the same type, so ``False``, ``0`` and ``0.0`` are three
     different inputs, and so are ``0.0`` and ``-0.0``; ``nan`` is the same as
-    ``nan``, and arrays are the same when their dtype, shape and elements are."""
+    ``nan``, and arrays are the same when their dtype, shape and elements are.
+    A dataclass defined in workflow code is a new class at each load, so its
+    instances are the same when their class names and fields are."""
+    if is_dataclass(a) and is_dataclass(b) and not isinstance(a, type):
+        names = [f"{type(x).__module__}.{type(x).__qualname__}" for x in (a, b)]
+        if names[0] != names[1]:
+            return [f"{path}: {a!r} != {b!r}"]
+        a, b = ({f.name: getattr(x, f.name) for f in fields(x)} for x in (a, b))
     if type(a) is not type(b):
         return [f"{path}: {a!r} != {b!r}"]
     if isinstance(a, dict):
@@ -160,6 +169,20 @@ def _hashes(graph, prefix: str = "") -> dict[str, str]:
         if isinstance(node, GroupNode):
             out.update(_hashes(node.subgraph, f"{prefix}{label}/"))
     return out
+
+
+def _results(wf) -> dict:
+    """What running *wf* gives, without live executors: every run makes its own,
+    and none (``NotData``) when the node using it was restored from its store."""
+    return {
+        label: {
+            port: value
+            for port, value in outputs.items()
+            if not isinstance(value, Executor)
+            and not (isinstance(value, str) and value == NotData)
+        }
+        for label, outputs in wf.run().items()
+    }
 
 
 # =========================================================================== #
@@ -388,26 +411,6 @@ wf = Workflow("file_node")
 wf.double = Double(x=3.0)
 """
 
-# The outputs are named by the code loader: as_function_node can't name them.
-_FILE_NODE_INFERRED_LABELS = """
-from aiflow.core import Workflow, as_function_node
-
-
-@as_function_node
-def Double(x: float = 1.0):
-    return 2 * x
-
-
-@as_function_node
-def WithNext(x: float = 1.0):
-    return x, x + 1
-
-
-wf = Workflow("file_node_inferred_labels")
-wf.double = Double(x=3.0)
-wf.both = WithNext(x=wf.double)
-"""
-
 _FILE_DATACLASS_NODE = """
 from dataclasses import dataclass
 
@@ -516,7 +519,6 @@ CORPUS = {
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
     "file_node": _wf_from_code(_FILE_NODE),
-    "file_node_inferred_labels": _wf_from_code(_FILE_NODE_INFERRED_LABELS),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
     "higher_order": _wf_higher_order,
@@ -552,19 +554,12 @@ _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not wr
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
 _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
 _COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
-_FILE_DATACLASS = "a dataclass node defined in workflow code gets the module path builtins.<name> and no definition (no issue)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
-_RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
-_RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports (#81); once it accepts them, it is written to JSON under a type nothing can import (no issue)"
 
 _EXPECTED_FAILURES = {
     ("explicit_none", "code"): _EXPLICIT_NONE,
-    ("file_dataclass_node", "code"): _FILE_DATACLASS,
-    ("file_dataclass_node", "json"): _FILE_DATACLASS,
     ("file_group", "code"): _FILE_GROUP_LABEL,
     ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("file_node_reserved_ports", "code"): _RESERVED_PORTS,
-    ("file_node_reserved_ports", "json"): _RESERVED_PORTS_JSON,
     ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
     ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
     ("numpy_equal_to_default", "code"): _REPR,
@@ -581,12 +576,9 @@ _EXPECTED_FAILURES = {
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
 _RAISES = {
-    _FILE_DATACLASS: Exception,
     _KEYWORD_LABEL: ValueError,  # the printed code does not parse
     _PATH_REPR: Exception,
     _REPR: Exception,
-    _RESERVED_PORTS: Exception,
-    _RESERVED_PORTS_JSON: Exception,
 }
 
 
@@ -619,8 +611,8 @@ def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     assert ok, diffs
     assert not _differences(wf2._graph.to_dict(), wf._graph.to_dict())
     assert _hashes(wf2._graph) == _hashes(wf._graph)
-    original = wf.run()
-    assert not _differences(wf2.run(), original)
+    original = _results(wf)
+    assert not _differences(_results(wf2), original)
 
 
 def test_every_expected_failure_names_a_corpus_entry_and_format():
