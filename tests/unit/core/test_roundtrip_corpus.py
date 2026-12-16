@@ -658,21 +658,12 @@ FORMATS = ("code", "json")
 # Every (entry, format) pair that does not round-trip today, and the rule it
 # breaks.  One pair per line, sorted by entry: delete a line when its pair
 # passes, and a reason when no line uses it any more.
-_GROUP_NAN = "a @group_node factory finds the inner port an argument feeds by comparing values with ==, so a nan argument is not bound to its parameter (no issue)"
-_GROUP_ARRAY = "a @group_node factory finds the inner port an argument feeds by comparing values with ==, which raises for an array (no issue)"
-
-_EXPECTED_FAILURES = {
-    ("group_value_nan", "code"): _GROUP_NAN,
-    ("group_value_ndarray", "code"): _GROUP_ARRAY,
-    ("group_value_ndarray", "json"): _GROUP_ARRAY,
-}
+_EXPECTED_FAILURES = {}
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
-_RAISES = {
-    _GROUP_ARRAY: ValueError,
-}
+_RAISES = {}
 
 
 # =========================================================================== #
