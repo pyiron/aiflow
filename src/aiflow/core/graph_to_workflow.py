@@ -41,6 +41,7 @@ from typing import Literal
 
 from .graph_format import FORMAT_VERSION, graph_to_dict, group_to_dict, upgrade
 from .node_source import _is_local_module
+from .paths import expand_user_path
 from .ports import NotData, PortCollection
 from .values import decode, string_literal, to_source
 
@@ -63,7 +64,7 @@ _INNER = "inner_wf"
 
 def is_printed_by_aiflow(path: str | os.PathLike) -> bool:
     """Whether the file at *path* starts with the marker of a printed workflow."""
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(expand_user_path(path), encoding="utf-8", errors="replace") as f:
         return f.readline().startswith(_MARKER_PREFIX)
 
 

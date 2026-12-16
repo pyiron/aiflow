@@ -36,6 +36,7 @@ import pytest
 from aiflow.core import NotData, Workflow, get_hash
 from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
+from aiflow.core.node_source import _is_local_module
 from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
 from fixtures.nodes import (
     Add,
@@ -82,9 +83,8 @@ def _without_printed_factory_sources(doc):
             entry = dict(
                 entry, subgraph=_without_printed_factory_sources(entry["subgraph"])
             )
-            if entry.get("factory_nested") or entry.get("factory_module") in (
-                None,
-                "__main__",
+            if entry.get("factory_nested") or _is_local_module(
+                entry.get("factory_module")
             ):
                 entry.pop("factory_source", None)
                 entry.pop("factory_version", None)
