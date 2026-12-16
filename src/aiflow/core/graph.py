@@ -390,9 +390,7 @@ class Graph:
         """Add a node to the graph.
 
         Assigns a unique label if the provided label is already taken by a
-        *different* node object.  A local group factory named after its group
-        takes the new name too: code defines each name once, so a copy that
-        kept it would be saved with the body of the original.
+        *different* node object.
         """
         if not isinstance(node, Node):
             raise ValueError(f"add_node: node must be of type Node but is {type(node)}")
@@ -403,6 +401,17 @@ class Graph:
             counter += 1
         self.nodes[node.label] = node
         node._graph = self
+
+    def add_copy(self, node: Node):
+        """:meth:`add_node` for a node the user pastes or drops next to others.
+
+        A local group factory named after its group takes the group's new name
+        when its label is taken: code defines each name once, so it would be
+        saved with the body of the other group.  This changes its hash, so
+        what restores a node uses :meth:`add_node`.
+        """
+        original_name = node.label
+        self.add_node(node)
         if (
             node.label != original_name
             and isinstance(node, GroupNode)
@@ -1373,6 +1382,8 @@ class Graph:
                 )
             ):
                 # The inner node or port was removed inside the group.
+                if target is not None and e.targetHandle in target.inputs.ports:
+                    self._disconnect(target.inputs.ports[e.targetHandle])
                 continue
             self.add_edge(e)
             port = target.inputs.ports[e.targetHandle]
@@ -1386,6 +1397,14 @@ class Graph:
     # ------------------------------------------------------------------
     # Edge / Node deletion
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _disconnect(port: Port) -> None:
+        """Set an input port whose edge is gone back to its default."""
+        port.reset()
+        if port._has_explicit_default:
+            port.ready = True
+        port._connected = False
 
     def delete_edge(
         self,
@@ -1414,11 +1433,7 @@ class Graph:
                 # Reset the target input port to its default value.
                 tgt_node = self.nodes.get(removed.target)
                 if tgt_node and removed.targetHandle in tgt_node.inputs.ports:
-                    tgt_port = tgt_node.inputs.ports[removed.targetHandle]
-                    tgt_port.reset()
-                    if tgt_port._has_explicit_default:
-                        tgt_port.ready = True
-                    tgt_port._connected = False
+                    self._disconnect(tgt_node.inputs.ports[removed.targetHandle])
 
                 return
 

@@ -385,6 +385,22 @@ class TestHashDeterminism:
         # Hash2 should be different (modified state)
         assert hash1 != hash2
 
+    def test_a_new_label_on_adding_keeps_the_hash(self):
+        """A label isn't part of the hash: the database restores a group next to
+        a node that has taken its label, and must find its results again."""
+        source = Workflow("source")
+        source.n = Add(x=1.0)
+        group = source.graph.group_nodes(["n"], group_name="Relax")
+        before = get_hash(group)
+
+        target = Graph()
+        taken = Mul()
+        taken.label = "Relax"
+        target.add_node(taken)
+        target.add_node(group)
+        assert group.label != "Relax"
+        assert get_hash(group) == before
+
     def test_different_workflowgroups_different_hashes(self):
         """Test that different WorkflowGroups have different hashes."""
 

@@ -212,6 +212,18 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         self.assertEqual(set(wf._graph.nodes), {"src", "a", "b"})
         self.assertEqual(edges(), {("src", "a", "x")})
 
+    def test_ungroup_disconnects_the_consumer_of_an_output_removed_in_the_group(self):
+        wf = self._make_fanout_workflow()
+        wf.sink = Scale(x=wf.b)
+        group = wf._graph.group_nodes(["a", "b"], "grp")
+        group.subgraph.delete_port("b", "result", is_input=False)
+        wf._graph.ungroup_node("grp")
+
+        self.assertNotIn("sink", {e.target for e in wf._graph.edges})
+        port = wf.sink.inputs.ports["x"]
+        self.assertFalse(port.connected)
+        self.assertEqual(port.value, port.default)
+
     def test_ungroup_gives_back_the_graph_that_was_grouped(self):
         """The same document, connections and hashes, and the inner nodes follow
         their source again: a change upstream changes their hashes."""

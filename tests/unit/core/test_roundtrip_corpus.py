@@ -561,7 +561,7 @@ def _wf_grouped_copy():
     wf.m = Mul(x=wf.a)
     group = wf.graph.group_nodes(["a", "m"], group_name="G")
     copy = group.copy()
-    wf.graph.add_node(copy)
+    wf.graph.add_copy(copy)
     wf.graph.add_edge(Edge("s", "result", copy.label, "x"))
     copy.subgraph.nodes["m"].inputs["y"].value = 10.0
     return wf

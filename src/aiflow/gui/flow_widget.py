@@ -206,7 +206,7 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
     label_map: dict[str, str] = {}
     for old_label in list(source_copy.nodes.keys()):
         node = source_copy.nodes[old_label]
-        target.add_node(node)
+        target.add_copy(node)
         label_map[old_label] = node.label
 
     for edge in source_copy.edges:
@@ -3045,7 +3045,7 @@ class PyironFlowWidget:
                 list(upstream_graph.nodes.keys()), group_name=group_label
             )
             gn = next(iter(upstream_graph.nodes.values()))
-            self.graph.add_node(gn)
+            self.graph.add_copy(gn)
             self.update_gui()
             self._add_log_entry(
                 "info", f"db_add_as_group: added '{gn.label}' to current graph."
@@ -5517,7 +5517,7 @@ class PyironFlowWidget:
 
                 clone = self._clone_node_for_paste(source_node)
                 clone.label = old_label
-                self.graph.add_node(clone)  # dedups the label if taken
+                self.graph.add_copy(clone)  # dedups the label if taken
                 label_map[old_label] = clone.label
 
                 x = float(item.get("x", 100)) + 60
