@@ -175,7 +175,10 @@ class _Engine:
 )
 def test_a_value_given_for_a_port_is_keyed_as_if_it_were_set_on_it(value):
     template = Echo(x=1.0)
-    given = Keys().of(template, {"x": value})
+    keys = Keys()  # one run's keys: the template's own key is not replaced
+    plain = keys.of(template)
+    given = keys.of(template, {"x": value})
+    assert keys.of(template) == plain
     template.inputs.x.value = value
     assert given == Keys().of(template)
 
