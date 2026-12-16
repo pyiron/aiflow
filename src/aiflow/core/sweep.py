@@ -85,20 +85,11 @@ def _cell_storage(node) -> _CellStorage:
     run = current_run_node()
     graph = run.graph if run is not None else getattr(node, "_graph", None)
     store = resolve_store(None if run is not None else graph)
-    keys = _run_keys()
+    keys = run.keys if run is not None else Keys()
     parent_hash = (
         _parent_hash(node, keys) if isinstance(store, CheckpointStore) else None
     )
     return _CellStorage(store, resolve_recording(graph), parent_hash, keys)
-
-
-def _run_keys() -> Keys:
-    """The keys of the graph run executing the sweep, or fresh ones outside
-    one."""
-    from aiflow.core.remote_cache import current_run_node
-
-    run = current_run_node()
-    return run.keys if run is not None else Keys()
 
 
 def _run_cell(node, cells: _CellStorage | None, swept: dict) -> Any:

@@ -20,7 +20,16 @@ import textwrap
 import numpy as np
 import pytest
 
-from aiflow.core import Edge, FileStore, Graph, Workflow, as_function_node, get_hash
+from aiflow.core import (
+    Edge,
+    FileStore,
+    Graph,
+    Workflow,
+    as_function_node,
+    get_hash,
+    group_node,
+)
+from aiflow.core.identity import Keys
 from fixtures.nodes import Add, Mul
 
 # Cases the key does not satisfy yet, by the rule they break.
@@ -113,6 +122,62 @@ def test_a_key_follows_an_edit_of_the_node_or_its_sources():
     after = get_hash(wf.a), get_hash(wf.b)
     assert after[0] != before[0]
     assert after[1] != before[1]
+
+
+@group_node("result")
+def Shifted(x: float = 1.0):
+    wf = Workflow("Shifted")
+    wf.a = Plus(x=x, y=1.0, store=True)
+    return wf.a
+
+
+def _plain(x, store):
+    wf = Workflow("w", store=store)
+    wf.a = Plus(x=x)
+    wf.b = Plus(x=wf.a.outputs.result, y=1.0, store=True)
+    return wf, "b"
+
+
+def _grouped(x, store):
+    wf = Workflow("w", store=store)
+    wf.a = Plus(x=x)
+    wf.g = Shifted(x=wf.a.outputs.result)
+    return wf, "g"
+
+
+@pytest.mark.parametrize("build", [_plain, _grouped], ids=["chain", "group input"])
+@pytest.mark.parametrize("same_workflow", [True, False], ids=["rerun", "rebuilt"])
+def test_a_run_after_an_edit_of_a_source_does_not_restore_the_old_result(
+    tmp_path, build, same_workflow
+):
+    wf, name = build(1.0, FileStore(tmp_path))
+    assert wf.run()[name]["result"] == 2.0
+    if same_workflow:
+        wf.a.inputs.x.value = 2.0
+    else:
+        wf, name = build(2.0, FileStore(tmp_path))
+    assert wf.run()[name]["result"] == 3.0
+
+
+class _Engine:
+    """A value that is keyed by its ``engine_id``, never encoded."""
+
+    _do_not_serialize = True
+
+    def __init__(self, engine_id):
+        self.engine_id = engine_id
+
+
+@pytest.mark.parametrize(
+    "value",
+    [2.0, None, "a", [1, 2], np.arange(3), _Engine("e1")],
+    ids=["number", "the default", "str", "list", "array", "unencodable"],
+)
+def test_a_value_given_for_a_port_is_keyed_as_if_it_were_set_on_it(value):
+    template = Echo(x=1.0)
+    given = Keys().of(template, {"x": value})
+    template.inputs.x.value = value
+    assert given == Keys().of(template)
 
 
 # --------------------------------------------------------------------- groups
@@ -332,10 +397,12 @@ def test_a_set_input_has_the_same_key_in_every_process(tmp_path):
 
 
 _DIAMONDS = """
-from aiflow.core import Workflow, get_hash
+import tempfile
+
+from aiflow.core import FileStore, Workflow, get_hash
 from fixtures.nodes import Add
 
-wf = Workflow("d")
+wf = Workflow("d", store=FileStore(tempfile.mkdtemp()))
 prev = wf.n0 = Add(x=1.0)
 for i in range(40):
     left = Add(x=prev.outputs.result)
@@ -345,6 +412,10 @@ for i in range(40):
     prev = Add(x=left.outputs.result, y=right.outputs.result)
     setattr(wf, f"j{i}", prev)
 get_hash(prev)
+
+# A run takes the same keys (trim, store lookup), once per node.
+prev.inputs.store.value = True
+wf.run()
 """
 
 

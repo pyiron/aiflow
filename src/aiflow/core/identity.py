@@ -317,14 +317,13 @@ def node_inputs_to_jsongroup(
         ref = source_ref(value, keys)
         if ref is not None:
             return ref
-        if value.label in inputs:
-            return inputs[value.label]
-        if value.connected:
+        if value.connected and value.label not in inputs:
             # Numpy arrays, dataframes, etc.: left to JSON serialization.
             return value._value
-        if getattr(value._value, "_do_not_serialize", False):
-            return _stable_id_for_unserializable(value._value)
-        return value.value
+        raw = inputs.get(value.label, value._value)
+        if getattr(raw, "_do_not_serialize", False):
+            return _stable_id_for_unserializable(raw)
+        return inputs.get(value.label, value.value)
 
     try:
         from aiflow.core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS
