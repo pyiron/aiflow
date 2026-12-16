@@ -41,7 +41,9 @@ class Keys:
         """The key of *node*.
 
         *inputs* are values for some of its ports, used for this key only
-        instead of the ports' own (a sweep cell): such a key is not memoized.
+        instead of the ports' own literal values (a sweep cell); a port fed
+        by a source keeps its source's reference.  Such a key is not
+        memoized.
         """
         if inputs is None and id(node) in self._keys:
             return self._keys[id(node)][1]
