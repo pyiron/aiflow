@@ -228,6 +228,7 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         """The same document, connections and hashes, and the inner nodes follow
         their source again: a change upstream changes their hashes."""
         wf = self._make_fanout_workflow()
+        wf.sink = Scale(x=wf.b)
 
         def state():
             graph = wf._graph

@@ -442,7 +442,7 @@ class WorkflowGroupFactory:
                 for pname, param in inspect.signature(self._fn).parameters.items()
                 if pname in self.input_aliases
                 and pname not in self._portlist_aliases
-                and isinstance(param.default, (str, int, float, bool, type(None)))
+                and param.default is not inspect.Parameter.empty
             },
         )
         wg._set_factory_source(source)

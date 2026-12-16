@@ -1098,7 +1098,11 @@ class GroupNode(Node):
         self._factory_nested = nested
         self._module_path = f"{module}.{name}"
         self._factory_inputs = inputs
-        self._factory_defaults = defaults
+        self._factory_defaults = {
+            name: default
+            for name, default in defaults.items()
+            if isinstance(default, (str, int, float, bool, type(None)))
+        }
 
         # A factory call marks every parameter that has a default as
         # explicitly defaulted, which forces it into the node hash.  That makes

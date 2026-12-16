@@ -584,6 +584,9 @@ class Graph:
     ) -> "GroupNode":
         """Group selected nodes into a new :class:`GroupNode`.
 
+        The group is a local ``@group_node`` factory in ``__main__`` named
+        after it, the one its saved code loads back to.
+
         Port-naming rules
         -----------------
         * **Input boundary ports** (both cross-group edges and exposed
@@ -627,7 +630,8 @@ class Graph:
             value are exposed — ports with no explicit default, or whose
             value has been changed from the default.  When ``True`` every
             unconnected child input port is exposed, including those still
-            at their default value.
+            at their default value.  A ``PortList`` declaration never is;
+            its dynamic ports are exposed like any other port.
 
         Returns
         -------
@@ -906,7 +910,6 @@ class Graph:
                 name: port.default
                 for name, port in group_node.inputs.ports.items()
                 if port.has_explicit_default
-                and isinstance(port.default, (str, int, float, bool, type(None)))
             },
         )
 

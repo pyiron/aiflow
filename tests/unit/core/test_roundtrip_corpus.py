@@ -553,6 +553,22 @@ def _wf_grouped_reserved_port():
     return wf
 
 
+def _wf_grouped_file_node():
+    """A grouped node that is defined in the workflow file."""
+    wf = _wf_from_code(_FILE_NODE)()
+    wf.graph.group_nodes([next(iter(wf.graph.nodes))], group_name="G")
+    return wf
+
+
+def _wf_grouped_factory_group():
+    """A group of an imported factory inside a group of the graph's nodes."""
+    wf = Workflow("grouped_factory_group")
+    wf.g = AddGroup(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.g)
+    wf.graph.group_nodes(["g", "m"], group_name="G")
+    return wf
+
+
 def _wf_grouped_copy():
     """A group and an edited copy of it in the same graph."""
     wf = Workflow("grouped_copy")
@@ -809,6 +825,8 @@ CORPUS = {
     "grouped_chain": _wf_grouped_chain,
     "grouped_container_defaults": _wf_grouped_container_defaults,
     "grouped_copy": _wf_grouped_copy,
+    "grouped_factory_group": _wf_grouped_factory_group,
+    "grouped_file_node": _wf_grouped_file_node,
     "grouped_inside_group": _wf_grouped_inside_group,
     "grouped_nested": _wf_grouped_nested,
     "grouped_node_value": _wf_grouped_node_value,
@@ -900,8 +918,8 @@ def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["grouped_chain", "grouped_nested", "list_group"])
-def test_a_canvas_group_has_the_source_of_the_factory_it_reloads_to(name, tmp_path):
-    """The round-trip test leaves printed sources out, since a factory written
+def test_a_canvas_group_is_the_local_factory_named_after_it(name, tmp_path):
+    """Also its source, which the round-trip test leaves out, since a factory written
     by hand is printed differently; a group made from a graph's own nodes has
     the printed one from the start.  Compared without the definitions and
     imports it takes along."""
@@ -910,11 +928,16 @@ def test_a_canvas_group_has_the_source_of_the_factory_it_reloads_to(name, tmp_pa
         found = {}
         for label, entry in body["nodes"].items():
             if "subgraph" in entry:
-                found[prefix + label] = [
-                    ast.dump(statement)
+                assert entry["type"] == f"__main__.{label}"
+                assert entry["factory_name"] == label
+                assert entry["factory_module"] == "__main__"
+                assert not entry["factory_nested"]
+                (definition,) = (
+                    statement
                     for statement in ast.parse(entry["factory_source"]).body
                     if getattr(statement, "name", None) == label
-                ]
+                )
+                found[prefix + label] = ast.dump(definition)
                 found |= definitions(entry["subgraph"], f"{prefix}{label}/")
         return found
 

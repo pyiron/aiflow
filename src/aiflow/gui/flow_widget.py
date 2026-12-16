@@ -198,7 +198,8 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
     """Merge all nodes and edges from *source* into *target*.
 
     Nodes whose labels already exist in *target* are silently renamed by
-    :meth:`Graph.add_node` (appends ``_1``, ``_2``, …).  Edges are
+    :meth:`Graph.add_copy` (appends ``_1``, ``_2``, …), a local group
+    factory named after its group with it.  Edges are
     translated to use the renamed labels so internal connectivity is
     preserved.
     """
