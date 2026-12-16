@@ -3077,22 +3077,18 @@ class Graph:
         graph.store = store
         return graph
 
-    def save_as_code(
-        self,
-        path,
-        group_style: str = "decorator",
-        inline_local_nodes: bool = True,
-    ):
-        """Write this graph as a .py workflow source file at *path*."""
+    def save_as_code(self, path):
+        """Write this graph as a .py workflow file at *path*, printed from its
+        save document (:func:`~aiflow.core.graph_to_workflow.document_to_code`),
+        and return the path.
+
+        Raises :class:`~aiflow.core.values.UnsavableValue`, naming the port,
+        for a value the document can't hold; nothing is written then.
+        """
         from .graph_to_workflow import graph_to_workflow_code
 
         p = expand_user_path(path)
-        code = graph_to_workflow_code(
-            self,
-            workflow_name=self.label,
-            group_style=group_style,
-            inline_local_nodes=inline_local_nodes,
-        )
+        code = graph_to_workflow_code(self)
         try:
             import black
 

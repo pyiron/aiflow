@@ -595,9 +595,7 @@ class GraphToolContext:
     def _tool_get_workflow_code(self) -> str:
         from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
-        return graph_to_workflow_code(
-            self.graph, workflow_name=self.graph.label or "workflow"
-        )
+        return graph_to_workflow_code(self.graph)
 
     def _tool_list_nodes(self) -> str:
         nodes = self.graph.nodes
@@ -639,7 +637,7 @@ class GraphToolContext:
         if isinstance(node, GroupNode):
             from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
-            return graph_to_workflow_code(node.subgraph, workflow_name=label)
+            return graph_to_workflow_code(node.subgraph)
         entry = NodeEntry(
             name=label,
             import_path=node.module_path,

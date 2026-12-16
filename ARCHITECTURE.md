@@ -47,7 +47,8 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   `workflow.py` (`Workflow`), `graph_utils.py`.
 - **Code ↔ graph**: `workflow_to_graph.py` (`workflow_code_to_graph`) runs workflow
   code as a fresh module with the real API and returns its one module-level graph;
-  `graph_to_workflow.py` (`graph_to_workflow_code`).
+  `graph_to_workflow.py` prints a document as Python (`document_to_code`; groups as
+  `@group_node` factories; port references through `port_reference`).
 - **Save format**: `graph_format.py` defines the document (`{"format":
   "aiflow.graph" | "aiflow.group", "version": 2, …}`), the one model of a saved
   workflow. It has one writer, one reader, and `upgrade` for older versions.
@@ -291,3 +292,10 @@ command line).
   decorator: a second constructor drifts from the first.
 - Migration edits `.py` workflows in place through `ast` and never reprints them:
   hand-written workflows keep their comments and formatting.
+- Workflows are written and kept as `.py`; the save document is the model. Saving
+  prints the document as Python and never reads live objects, so both formats store
+  the same workflow. A factory code can't import (from a script, a notebook or a
+  function) is printed from its group's subgraph, which keeps edits made inside the
+  group; its saved source is then the printed one, and saving again changes nothing.
+- Exported code has one group style, `@group_node` factories: two styles drift apart,
+  and a factory is how groups are written by hand.

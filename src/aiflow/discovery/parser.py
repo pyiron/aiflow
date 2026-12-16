@@ -64,7 +64,7 @@ def _parse(obj: Any) -> _Parsed | None:
         return _Parsed(
             node=node,
             kind="group_node",
-            source=graph_to_workflow_code(node.subgraph, node.label, "decorator", True),
+            source=graph_to_workflow_code(node.subgraph),
             python_import=python_import,
             module=python_import.rpartition(".")[0],
             name=node.label,

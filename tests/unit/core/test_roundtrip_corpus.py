@@ -24,6 +24,7 @@ the string ``"Node"``, which the self-edge injection in
 "higher-order" corpus member.
 """
 
+import importlib
 import tempfile
 import unittest
 from concurrent.futures import Executor
@@ -42,6 +43,7 @@ from fixtures.nodes import (
     AddGroup,
     ContainerDefaults,
     Echo,
+    EchoGroup,
     FloatZeroDefault,
     JoinValues,
     Mul,
@@ -68,6 +70,36 @@ def _input_values(node) -> dict:
         for label, port in items
         if not getattr(port, "connected", False)
     }
+
+
+def _importable(entry):
+    """Whether another session can import the factory of the group *entry*."""
+    module = entry.get("factory_module")
+    if not module or module == "__main__":
+        return False
+    try:
+        return hasattr(importlib.import_module(module), entry["factory_name"])
+    except ImportError:
+        return False
+
+
+def _without_printed_factory_sources(doc):
+    """*doc* without the saved source of each group factory that code prints
+    from its group's subgraph (one defined in a script or nested in a
+    function): the reloaded factory's source is the printed one."""
+    doc = dict(doc)
+    nodes = {}
+    for label, entry in doc.get("nodes", {}).items():
+        if "subgraph" in entry:
+            entry = dict(
+                entry, subgraph=_without_printed_factory_sources(entry["subgraph"])
+            )
+            if entry.get("factory_nested") or not _importable(entry):
+                entry.pop("factory_source", None)
+                entry.pop("factory_version", None)
+        nodes[label] = entry
+    doc["nodes"] = nodes
+    return doc
 
 
 def _differences(a, b, path: str = "") -> list[str]:
@@ -331,6 +363,17 @@ def _wf_value(value):
     return build
 
 
+def _wf_group_value(value):
+    """A workflow holding *value* on the call of a group."""
+
+    def build():
+        wf = Workflow("group_value")
+        wf.group = EchoGroup(value=value, k=1.0)
+        return wf
+
+    return build
+
+
 def _wf_explicit_none():
     """``None`` set on a port whose default is not ``None``."""
     wf = Workflow("explicit_none")
@@ -343,6 +386,14 @@ def _wf_keyword_labels():
     wf.logic = LogicGroup(x=False, y=True)
     wf.either = Or(x=wf.logic, y=False)
     wf.tail = Not(x=wf.either)
+    return wf
+
+
+def _wf_keyword_input_labels():
+    """Inputs labelled with Python keywords, which can't be keyword arguments."""
+    wf = Workflow("keyword_input_labels")
+    wf.add = Add(x=1.0, y=2.0)
+    wf.join = JoinValues(items={"or": 1, "class": wf.add})
     return wf
 
 
@@ -498,6 +549,55 @@ wf.logic = LogicGroup(x=False, y=True)
 """
 
 
+_FILE_GROUP_VALUES = """
+import pathlib
+
+import numpy as np
+
+from aiflow.core import Workflow, group_node
+from fixtures.nodes import Echo
+
+
+@group_node("first", "second", "third")
+def ValuesGroup(limit=float("inf"), scale=float("inf")):
+    wf = Workflow("inner")
+    wf.first = Echo(value=limit, k=scale)
+    wf.second = Echo(value=pathlib.Path("data") / "in.txt", k=np.float64(1.5))
+    wf.third = Echo(value=np.array([[1.5, -2.0], [0.0, 3.0]]), k=float("-inf"))
+    return wf.first, wf.second, wf.third
+
+
+wf = Workflow("file_group_values")
+wf.grp = ValuesGroup(limit=np.int64(3))
+"""
+
+
+_FILE_NESTED_GROUP = """
+import numpy as np
+
+from aiflow.core import Workflow, group_node
+from fixtures.nodes import Echo
+
+
+@group_node("echoed")
+def InnerGroup(value=float("inf"), k=2.5):
+    wf = Workflow("inner")
+    wf.echo = Echo(value=value, k=k)
+    return wf.echo
+
+
+@group_node("echoed")
+def OuterGroup(k=1.0):
+    wf = Workflow("outer")
+    wf.inner = InnerGroup(value=np.float64(-1.5), k=k)
+    return wf.inner
+
+
+wf = Workflow("file_nested_group")
+wf.grp = OuterGroup(k=4.0)
+"""
+
+
 def _wf_from_code(code):
     """The workflow a workflow file holding *code* loads to."""
 
@@ -518,11 +618,22 @@ CORPUS = {
     "file_dataclass_node": _wf_from_code(_FILE_DATACLASS_NODE),
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
+    "file_group_values": _wf_from_code(_FILE_GROUP_VALUES),
+    "file_nested_group": _wf_from_code(_FILE_NESTED_GROUP),
     "file_node": _wf_from_code(_FILE_NODE),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
+    "group_value_inf": _wf_group_value(float("inf")),
+    "group_value_nan": _wf_group_value(float("nan")),
+    "group_value_ndarray": _wf_group_value(np.array([[1.5, -2.0], [0.0, 3.0]])),
+    "group_value_neg_inf": _wf_group_value(float("-inf")),
+    "group_value_np_float64": _wf_group_value(np.float64(1.5)),
+    "group_value_np_int64": _wf_group_value(np.int64(3)),
+    "group_value_path": _wf_group_value(Path("data") / "input.txt"),
+    "group_value_tuple": _wf_group_value((1, 2.5)),
     "higher_order": _wf_higher_order,
     "isolate": _wf_isolate,
+    "keyword_input_labels": _wf_keyword_input_labels,
     "keyword_labels": _wf_keyword_labels,
     "multi_out_group": _wf_multi_output_group,
     "multi_output_collection_labels": _wf_multi_output_collection_labels,
@@ -547,39 +658,12 @@ FORMATS = ("code", "json")
 # Every (entry, format) pair that does not round-trip today, and the rule it
 # breaks.  One pair per line, sorted by entry: delete a line when its pair
 # passes, and a reason when no line uses it any more.
-_REPR = (
-    "a saved value is written as its repr, which the loaded code cannot evaluate (#41)"
-)
-_EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
-_PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
-_KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
-_COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
-_FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
-
-_EXPECTED_FAILURES = {
-    ("explicit_none", "code"): _EXPLICIT_NONE,
-    ("file_group", "code"): _FILE_GROUP_LABEL,
-    ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
-    ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("numpy_equal_to_default", "code"): _REPR,
-    ("value_inf", "code"): _REPR,
-    ("value_nan", "code"): _REPR,
-    ("value_ndarray", "code"): _REPR,
-    ("value_neg_inf", "code"): _REPR,
-    ("value_np_float64", "code"): _REPR,
-    ("value_np_int64", "code"): _REPR,
-    ("value_path", "code"): _PATH_REPR,
-}
+_EXPECTED_FAILURES = {}
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
-_RAISES = {
-    _KEYWORD_LABEL: ValueError,  # the printed code does not parse
-    _PATH_REPR: Exception,
-    _REPR: Exception,
-}
+_RAISES = {}
 
 
 # =========================================================================== #
@@ -603,13 +687,23 @@ def _cases():
 @pytest.mark.parametrize("name, fmt", list(_cases()))
 def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     """load(save(w)) is graph-isomorphic to w, writes the same document, gives
-    every node the same hash, and runs to the same results, in both formats."""
+    every node the same hash, and runs to the same results, in both formats;
+    saving the loaded workflow again writes exactly the same document."""
     wf = CORPUS[name]()
     wf2 = Workflow.load(wf.save(tmp_path, format=fmt))
 
+    # A printed factory's source settles: saving again changes nothing.
+    again = tmp_path / "again"
+    again.mkdir()
+    wf3 = Workflow.load(wf2.save(again, format=fmt))
+    assert not _differences(wf3._graph.to_dict(), wf2._graph.to_dict())
+
     ok, diffs = graph_iso(wf._graph, wf2._graph)
     assert ok, diffs
-    assert not _differences(wf2._graph.to_dict(), wf._graph.to_dict())
+    docs = [w._graph.to_dict() for w in (wf2, wf)]
+    if fmt == "code":
+        docs = [_without_printed_factory_sources(d) for d in docs]
+    assert not _differences(*docs)
     assert _hashes(wf2._graph) == _hashes(wf._graph)
     original = _results(wf)
     assert not _differences(_results(wf2), original)

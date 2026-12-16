@@ -116,13 +116,6 @@ interface SettingsPanelInlineProps {
   dbDefaults?: Partial<DatabaseConfig> | null;
   browseResult: BrowseResult | null;
   settingsStatus: SettingsStatus | null;
-  /* Code generation — folded in from the strip that used to sit above this
-     panel, so the sub-tab has one visual language instead of two. */
-  groupStyle: "list" | "decorator";
-  setGroupStyle: (v: "list" | "decorator") => void;
-  inlineLocalNodes: boolean;
-  setInlineLocalNodes: (v: boolean) => void;
-  onRegenerateCode: (gs: "list" | "decorator", il: boolean) => void;
 }
 
 const EMPTY_DB: DatabaseConfig = {
@@ -391,11 +384,6 @@ export default function SettingsPanelInline({
   dbDefaults,
   browseResult,
   settingsStatus,
-  groupStyle,
-  setGroupStyle,
-  inlineLocalNodes,
-  setInlineLocalNodes,
-  onRegenerateCode,
 }: SettingsPanelInlineProps) {
   const sendCommand = useContext(SendCommandContext);
 
@@ -512,53 +500,6 @@ export default function SettingsPanelInline({
             title="Record results to the database"
             hint="When off, nodes with store=True stop writing new entries. Results already stored are still read back."
           />
-
-          <div
-            style={{
-              marginTop: "10px",
-              paddingTop: "10px",
-              borderTop: `1px solid ${FORM.sectionBorder}`,
-              display: "flex",
-              alignItems: "center",
-              gap: "8px",
-              flexWrap: "wrap",
-            }}
-          >
-            <span style={{ ...labelStyle, marginBottom: 0 }}>Generated code</span>
-            <select
-              value={groupStyle}
-              onChange={(e) => {
-                const gs = e.target.value as "list" | "decorator";
-                setGroupStyle(gs);
-                onRegenerateCode(gs, inlineLocalNodes);
-              }}
-              style={{ ...inputStyle, width: "auto", cursor: "pointer" }}
-            >
-              <option value="decorator">groups as @decorator</option>
-              <option value="list">groups as list</option>
-            </select>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "5px",
-                fontSize: `${FONT.baseUI}px`,
-                color: FORM.inputText,
-                cursor: "pointer",
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={inlineLocalNodes}
-                onChange={(e) => {
-                  setInlineLocalNodes(e.target.checked);
-                  onRegenerateCode(groupStyle, e.target.checked);
-                }}
-                style={{ accentColor: COLOR.accent, margin: 0 }}
-              />
-              inline local nodes
-            </label>
-          </div>
         </Section>
 
         {/* ── Paths ───────────────────────────────────────────────────── */}

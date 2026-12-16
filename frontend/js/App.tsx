@@ -1448,10 +1448,7 @@ function AppInner({ model, dbg }: AppProps) {
         if (selectedFlowTabRef.current === "source") {
           if (autoRegenTimerRef.current) clearTimeout(autoRegenTimerRef.current);
           autoRegenTimerRef.current = setTimeout(() => {
-            sendCommandRef.current(
-              "regenerate_code_with_options",
-              JSON.stringify({ groupStyle: groupStyleRef.current, inlineLocalNodes: inlineLocalNodesRef.current }),
-            );
+            sendCommandRef.current(CMD.CONVERT_TO_CODE);
           }, 300);
         }
       } catch (e) {
@@ -2353,23 +2350,8 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  // ── Code generation options ────────────────────────────────────────
-  const [groupStyle, setGroupStyle] = useState<"list" | "decorator">(
-    "decorator",
-  );
-  const groupStyleRef = useRef<"list" | "decorator">("decorator");
-  useEffect(() => { groupStyleRef.current = groupStyle; }, [groupStyle]);
-  const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
-  const inlineLocalNodesRef = useRef(true);
-  useEffect(() => { inlineLocalNodesRef.current = inlineLocalNodes; }, [inlineLocalNodes]);
-
   const handleRegenerateCode = useCallback(
-    (gs: "list" | "decorator", il: boolean) => {
-      sendCommand(
-        "regenerate_code_with_options",
-        JSON.stringify({ groupStyle: gs, inlineLocalNodes: il }),
-      );
-    },
+    () => sendCommand(CMD.CONVERT_TO_CODE),
     [sendCommand],
   );
 
@@ -3072,10 +3054,6 @@ function AppInner({ model, dbg }: AppProps) {
                         outputMime={outputMime}
                         onClear={handleClearOutput}
                         onRegenerateCode={handleRegenerateCode}
-                        groupStyle={groupStyle}
-                        setGroupStyle={setGroupStyle}
-                        inlineLocalNodes={inlineLocalNodes}
-                        setInlineLocalNodes={setInlineLocalNodes}
                         onOpenWorkflowFile={(path) =>
                           sendCommand(CMD.OPEN_WORKFLOW_FILE, path)
                         }
