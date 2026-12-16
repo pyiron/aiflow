@@ -793,6 +793,10 @@ class Graph:
                 # Skip ports already wired via a cross-group edge.
                 if (child_name, port_name) in wired_internal_inputs:
                     continue
+                # A PortList declaration is the inner node's structure, not a
+                # value; its dynamic ports are exposed like any other port.
+                if is_port_list_port(port):
+                    continue
                 if expose_all_inputs:
                     if port._connected:
                         continue
@@ -873,35 +877,26 @@ class Graph:
             for e in group_node._graph.edges
             if e.target == group_node.label
         }
-        # The factory's parameters: a PortList's dynamic ports are reached
-        # through its declaration, whose value is the list of their labels.
-        params = {
-            name: port
-            for name, port in group_node.inputs.ports.items()
-            if not port._portlist_parent
-        }
         group_node._set_factory(
             group_node.label,
             "__main__",
             nested=False,
             inputs={
-                name: (
-                    list(get_port_list(port).labels)
-                    if is_port_list_port(port)
-                    else port._value
-                )
-                for name, port in params.items()
+                name: port._value
+                for name, port in group_node.inputs.ports.items()
                 if name not in RESERVED_PORTS and name not in connected
             },
             defaults={
                 name: port.default
-                for name, port in params.items()
+                for name, port in group_node.inputs.ports.items()
                 if port.has_explicit_default
-                and not is_port_list_port(port)
                 and isinstance(port.default, (str, int, float, bool, type(None)))
             },
         )
-        group_node._set_factory_source(group_node_definition_code(group_node))
+        # Grouping saves nothing, so it takes any value; saving refuses it.
+        group_node._set_factory_source(
+            group_node_definition_code(group_node, on_unsavable="omit")
+        )
 
     # ------------------------------------------------------------------
     # Exposed-port forwarding
@@ -1338,40 +1333,22 @@ class Graph:
             restored_labels.append(label)
 
         # ----------------------------------------------------------
-        # 5b. Fix up target port values for rewired "self" edges
-        # ----------------------------------------------------------
-        for edge in rewired:
-            if edge.sourceHandle == "self":
-                src_node = self.nodes.get(edge.source)
-                tgt_node = self.nodes.get(edge.target)
-                if src_node is not None and tgt_node is not None:
-                    tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-                    if tgt_port is not None:
-                        tgt_port._value = src_node
-                        tgt_port.ready = True
-                        tgt_port._connected = True
-
-        # ----------------------------------------------------------
-        # 6. Restore internal edges from the subgraph
-        # ----------------------------------------------------------
-        internal_edges = list(group_node.subgraph.edges)
-
-        # ----------------------------------------------------------
-        # 7. Rebuild self.edges atomically
-        # ----------------------------------------------------------
-        new_edges = EdgeCollection()
-        for e in unrelated_edges:
-            new_edges.append(e)
-        for e in rewired:
-            new_edges.append(e)
-        for e in internal_edges:
-            new_edges.append(e)
-        self.edges = new_edges
-
-        # ----------------------------------------------------------
-        # 8. Remove the GroupNode
+        # 6. Remove the GroupNode and reconnect its boundary edges to the
+        #    children, whose ports then read their source again and not what
+        #    the group forwarded
         # ----------------------------------------------------------
         del self.nodes[group_name]
+
+        self.edges = EdgeCollection()
+        for e in unrelated_edges:
+            self.edges.append(e)
+        for e in rewired:
+            self.add_edge(e)
+            port = self.nodes[e.target].inputs.ports[e.targetHandle]
+            port._source_hash = None
+            port._source_node = None
+        for e in group_node.subgraph.edges:
+            self.edges.append(e)
 
         return restored_labels
 

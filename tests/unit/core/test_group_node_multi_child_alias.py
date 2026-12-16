@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import unittest
 
-from aiflow.core import Workflow, group_node
+from aiflow.core import Workflow, get_hash, group_node
 from aiflow.core.node import as_function_node
 
 # ── Shared building blocks ────────────────────────────────────────────────────
@@ -206,6 +206,32 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         edge_targets = {(e.target, e.targetHandle) for e in wf._graph.edges}
         self.assertIn(("a", "x"), edge_targets)
         self.assertIn(("b", "x"), edge_targets)
+
+    def test_ungroup_gives_back_the_graph_that_was_grouped(self):
+        """The same document, connections and hashes, and the inner nodes follow
+        their source again: a change upstream changes their hashes."""
+        wf = self._make_fanout_workflow()
+
+        def state():
+            graph = wf._graph
+            return (
+                graph.to_dict(),
+                {n: get_hash(node) for n, node in graph.nodes.items()},
+                {
+                    (n, name): port.connected
+                    for n, node in graph.nodes.items()
+                    for name, port in node.inputs.ports.items()
+                },
+            )
+
+        before = state()
+        wf._graph.group_nodes(["a", "b"], "grp")
+        wf._graph.ungroup_node("grp")
+        self.assertEqual(state(), before)
+
+        wf.src.inputs.value.value = 7.0
+        for name in ("a", "b"):
+            self.assertNotEqual(get_hash(wf._graph.nodes[name]), before[1][name])
 
 
 if __name__ == "__main__":
