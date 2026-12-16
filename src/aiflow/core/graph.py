@@ -1343,8 +1343,20 @@ class Graph:
         for e in unrelated_edges:
             self.edges.append(e)
         for e in rewired:
+            source, target = self.nodes.get(e.source), self.nodes.get(e.target)
+            if (
+                source is None
+                or target is None
+                or e.targetHandle not in target.inputs.ports
+                or (
+                    e.sourceHandle != "self"
+                    and e.sourceHandle not in source.outputs.ports
+                )
+            ):
+                # The inner node or port was removed inside the group.
+                continue
             self.add_edge(e)
-            port = self.nodes[e.target].inputs.ports[e.targetHandle]
+            port = target.inputs.ports[e.targetHandle]
             port._source_hash = None
             port._source_node = None
         for e in group_node.subgraph.edges:

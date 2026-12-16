@@ -545,6 +545,14 @@ def _wf_grouped_node_value():
     return wf
 
 
+def _wf_grouped_reserved_port():
+    """A node whose reserved port is set."""
+    wf = Workflow("grouped_reserved_port")
+    wf.a = Add(x=1.0, store=True)
+    wf.graph.group_nodes(["a"], group_name="G")
+    return wf
+
+
 def _wf_grouped_required_inputs():
     """Inputs without a default, one fed from outside and one set."""
     wf = Workflow("grouped_required_inputs")
@@ -793,6 +801,7 @@ CORPUS = {
     "grouped_port_list": _wf_grouped_port_list,
     "grouped_port_list_fed_inside": _wf_grouped_port_list_fed_inside,
     "grouped_port_lists_same_label": _wf_grouped_port_lists_same_label,
+    "grouped_reserved_port": _wf_grouped_reserved_port,
     "grouped_required_inputs": _wf_grouped_required_inputs,
     "grouped_shared_input": _wf_grouped_shared_input,
     "grouped_single_node": _wf_grouped_single_node,
@@ -882,20 +891,21 @@ def test_a_canvas_group_has_the_source_of_the_factory_it_reloads_to(name, tmp_pa
     the printed one from the start.  Compared without the definitions and
     imports it takes along."""
 
-    def definitions(wf):
-        return {
-            label: [
-                ast.dump(statement)
-                for statement in ast.parse(entry["factory_source"]).body
-                if getattr(statement, "name", None) == label
-            ]
-            for label, entry in wf.graph.to_dict()["nodes"].items()
-            if "subgraph" in entry
-        }
+    def definitions(body, prefix=""):
+        found = {}
+        for label, entry in body["nodes"].items():
+            if "subgraph" in entry:
+                found[prefix + label] = [
+                    ast.dump(statement)
+                    for statement in ast.parse(entry["factory_source"]).body
+                    if getattr(statement, "name", None) == label
+                ]
+                found |= definitions(entry["subgraph"], f"{prefix}{label}/")
+        return found
 
     wf = CORPUS[name]()
     reloaded = Workflow.load(wf.save(tmp_path, format="code"))
-    assert definitions(wf) == definitions(reloaded)
+    assert definitions(wf.graph.to_dict()) == definitions(reloaded.graph.to_dict())
 
 
 def test_every_expected_failure_names_a_corpus_entry_and_format():
