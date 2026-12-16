@@ -200,19 +200,17 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
     def test_ungroup_drops_only_the_edge_of_a_port_removed_in_the_group(self):
         """Every other node and edge comes back."""
         wf = self._make_fanout_workflow()
-        wf.other = Constant(value=1.0)
-        wf.b.inputs.factor = wf.other
 
         def edges():
             return {(e.source, e.target, e.targetHandle) for e in wf._graph.edges}
 
-        before = edges()
+        self.assertEqual(edges(), {("src", "a", "x"), ("src", "b", "x")})
         group = wf._graph.group_nodes(["a", "b"], "grp")
-        group.subgraph.delete_port("b", "factor", is_input=True)
+        group.subgraph.delete_port("b", "x", is_input=True)
         wf._graph.ungroup_node("grp")
 
-        self.assertEqual(set(wf._graph.nodes), {"src", "other", "a", "b"})
-        self.assertEqual(edges(), before - {("other", "b", "factor")})
+        self.assertEqual(set(wf._graph.nodes), {"src", "a", "b"})
+        self.assertEqual(edges(), {("src", "a", "x")})
 
     def test_ungroup_gives_back_the_graph_that_was_grouped(self):
         """The same document, connections and hashes, and the inner nodes follow
