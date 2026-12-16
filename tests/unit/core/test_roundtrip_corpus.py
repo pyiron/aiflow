@@ -24,6 +24,7 @@ the string ``"Node"``, which the self-edge injection in
 "higher-order" corpus member.
 """
 
+import importlib
 import tempfile
 import unittest
 from concurrent.futures import Executor
@@ -36,7 +37,6 @@ import pytest
 from aiflow.core import NotData, Workflow, get_hash
 from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
-from aiflow.core.node_source import _is_local_module
 from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
 from fixtures.nodes import (
     Add,
@@ -72,6 +72,17 @@ def _input_values(node) -> dict:
     }
 
 
+def _importable(entry):
+    """Whether another session can import the factory of the group *entry*."""
+    module = entry.get("factory_module")
+    if not module or module == "__main__":
+        return False
+    try:
+        return hasattr(importlib.import_module(module), entry["factory_name"])
+    except ImportError:
+        return False
+
+
 def _without_printed_factory_sources(doc):
     """*doc* without the saved source of each group factory that code prints
     from its group's subgraph (one defined in a script or nested in a
@@ -83,9 +94,7 @@ def _without_printed_factory_sources(doc):
             entry = dict(
                 entry, subgraph=_without_printed_factory_sources(entry["subgraph"])
             )
-            if entry.get("factory_nested") or _is_local_module(
-                entry.get("factory_module")
-            ):
+            if entry.get("factory_nested") or not _importable(entry):
                 entry.pop("factory_source", None)
                 entry.pop("factory_version", None)
         nodes[label] = entry
@@ -563,6 +572,32 @@ wf.grp = ValuesGroup(limit=np.int64(3))
 """
 
 
+_FILE_NESTED_GROUP = """
+import numpy as np
+
+from aiflow.core import Workflow, group_node
+from fixtures.nodes import Echo
+
+
+@group_node("echoed")
+def InnerGroup(value=float("inf"), k=2.5):
+    wf = Workflow("inner")
+    wf.echo = Echo(value=value, k=k)
+    return wf.echo
+
+
+@group_node("echoed")
+def OuterGroup(k=1.0):
+    wf = Workflow("outer")
+    wf.inner = InnerGroup(value=np.float64(-1.5), k=k)
+    return wf.inner
+
+
+wf = Workflow("file_nested_group")
+wf.grp = OuterGroup(k=4.0)
+"""
+
+
 def _wf_from_code(code):
     """The workflow a workflow file holding *code* loads to."""
 
@@ -584,6 +619,7 @@ CORPUS = {
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
     "file_group_values": _wf_from_code(_FILE_GROUP_VALUES),
+    "file_nested_group": _wf_from_code(_FILE_NESTED_GROUP),
     "file_node": _wf_from_code(_FILE_NODE),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),

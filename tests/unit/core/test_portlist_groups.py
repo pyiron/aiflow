@@ -228,7 +228,7 @@ class TestGroupPortListPersistence:
         restored = Graph.from_dict(json.loads(json.dumps(g.to_dict())))
         assert _surface(restored.nodes["g"]) == ["inputs_list", "a", "b"]
 
-    def test_decorator_style_code_round_trip(self, wf):
+    def test_a_printed_group_keeps_renamed_and_added_port_list_ports(self, wf):
         # As if notebook-defined, so the group is written out rather than imported.
         wf.g._factory_module = "__main__"
         g = wf._graph

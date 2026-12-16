@@ -93,6 +93,11 @@ def test_a_printed_file_starts_with_the_marker_and_the_description(tmp_path):
     hand_written = tmp_path / "hand_written.py"
     hand_written.write_text(code.split("\n", 1)[1])
     assert not is_printed_by_aiflow(hand_written)
+    other_version = tmp_path / "other_version.py"
+    other_version.write_text(
+        code.replace(f"version {FORMAT_VERSION}", f"version {FORMAT_VERSION + 1}", 1)
+    )
+    assert is_printed_by_aiflow(other_version)
 
 
 def _graph_of_every_kind():
