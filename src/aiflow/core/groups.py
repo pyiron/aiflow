@@ -408,21 +408,10 @@ class WorkflowGroupFactory:
                 gport.value = value
 
         # Factory metadata.
-        import hashlib as _hashlib
-        import inspect as _inspect
-
-        wg._factory_name = self.group_name
-        wg._factory_module = self._fn.__module__
-        # A factory defined inside a function cannot be imported from its module.
-        wg._factory_nested = "<locals>" in self._fn.__qualname__
-        wg._module_path = f"{self._fn.__module__}.{self.group_name}"
         try:
-            _src = _inspect.getsource(self._fn)
-            wg._factory_source = _src
-            wg._factory_version = _hashlib.sha256(_src.encode()).hexdigest()[:16]
+            source = inspect.getsource(self._fn)
         except (OSError, TypeError):
-            wg._factory_source = None
-            wg._factory_version = "source_unavailable"
+            source = None
 
         def _factory_input(alias: str) -> Any:
             if alias in self._portlist_aliases:
@@ -436,22 +425,27 @@ class WorkflowGroupFactory:
                 return wg.inputs.ports[alias]._value
             return None
 
-        wg._factory_inputs = {
-            alias: _factory_input(alias)
-            for alias in self.input_aliases
-            if alias not in RESERVED_PORTS
-        }
-
-        # What the signature declares as defaults, for the code generator: the
-        # hash flag cleared below no longer says which parameters had one, and a
-        # default of None looks the same as no default at all.
-        wg._factory_defaults = {
-            pname: param.default
-            for pname, param in inspect.signature(self._fn).parameters.items()
-            if pname in self.input_aliases
-            and pname not in self._portlist_aliases
-            and isinstance(param.default, (str, int, float, bool, type(None)))
-        }
+        wg._set_factory(
+            self.group_name,
+            self._fn.__module__,
+            nested="<locals>" in self._fn.__qualname__,
+            inputs={
+                alias: _factory_input(alias)
+                for alias in self.input_aliases
+                if alias not in RESERVED_PORTS
+            },
+            # What the signature declares as defaults, for the code generator:
+            # the hash flag cleared below no longer says which parameters had
+            # one, and a default of None looks the same as no default at all.
+            defaults={
+                pname: param.default
+                for pname, param in inspect.signature(self._fn).parameters.items()
+                if pname in self.input_aliases
+                and pname not in self._portlist_aliases
+                and isinstance(param.default, (str, int, float, bool, type(None)))
+            },
+        )
+        wg._set_factory_source(source)
 
         # Add reserved ports that were passed as kwargs but not declared in
         # the factory function signature.
@@ -464,22 +458,6 @@ class WorkflowGroupFactory:
                 value=pval,
                 has_explicit_default=True,
             )
-
-        # _clear_sentinels marks every factory parameter that has a default as
-        # explicitly defaulted, which forces it into the node hash.  That makes
-        # the hash depend on the factory signature rather than on the values:
-        # adding a new defaulted parameter changes the hash of every existing
-        # call, so DB entries written before the parameter existed stop
-        # matching after a reload.  Clear the flag for ports still sitting at
-        # their default so the hash covers only values that actually differ.
-        # `ready` is set independently by _clear_sentinels, so value
-        # forwarding into the subgraph is unaffected.
-        for alias, port in wg.inputs.ports.items():
-            if alias in RESERVED_PORTS:
-                continue
-            if getattr(port, "_has_explicit_default", False):
-                if values_equal(port._value, port.default):
-                    port._has_explicit_default = False
 
         return wg
 

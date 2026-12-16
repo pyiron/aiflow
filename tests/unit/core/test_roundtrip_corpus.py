@@ -448,6 +448,73 @@ def _wf_port_list():
     return wf
 
 
+def _wf_grouped_chain():
+    """A chain grouped from the graph's own nodes, feeding a node outside."""
+    wf = Workflow("grouped_chain")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a)
+    wf.d = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="G")
+    return wf
+
+
+def _wf_grouped_single_node():
+    """One node without edges, grouped: its outputs are exposed unconnected."""
+    wf = Workflow("grouped_single_node")
+    wf.n = Add(x=1.0, y=2.0)
+    wf.graph.group_nodes(["n"], group_name="G")
+    return wf
+
+
+def _wf_grouped_shared_input():
+    """One outside source feeding two inner ports of the same name."""
+    wf = Workflow("grouped_shared_input")
+    wf.s = Add(x=1.0)
+    wf.p = Add(x=wf.s, y=2.0)
+    wf.q = Add(x=wf.s, y=3.0)
+    wf.graph.group_nodes(["p", "q"], group_name="G")
+    return wf
+
+
+def _wf_grouped_all_inputs():
+    """Grouped with every unconnected input exposed, defaults included."""
+    wf = Workflow("grouped_all_inputs")
+    wf.a = Add(x=1.0)
+    wf.m = Mul(x=wf.a)
+    wf.graph.group_nodes(["a", "m"], group_name="G", expose_all_inputs=True)
+    return wf
+
+
+def _wf_grouped_nested():
+    """A group grouped again with another node."""
+    wf = Workflow("grouped_nested")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a, y=3.0)
+    wf.d = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="inner")
+    wf.graph.group_nodes(["inner", "d"], group_name="outer")
+    return wf
+
+
+def _wf_grouped_port_list():
+    """A node with a PortList grouped, one of its ports fed from outside."""
+    wf = Workflow("grouped_port_list")
+    wf.s = Add(x=1.0)
+    wf.k = JoinValues(items={"c": 1, "d": 2}, c=wf.s)
+    wf.graph.group_nodes(["k"], group_name="G")
+    return wf
+
+
+def _wf_list_group():
+    """A group made by assigning a list of the workflow's nodes."""
+    wf = Workflow("list_group")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a)
+    wf.d = Add(x=wf.m)
+    wf.g = [wf.a, wf.m]
+    return wf
+
+
 _FILE_NODE = """
 from aiflow.core import Workflow, as_function_node
 
@@ -631,10 +698,17 @@ CORPUS = {
     "group_value_np_int64": _wf_group_value(np.int64(3)),
     "group_value_path": _wf_group_value(Path("data") / "input.txt"),
     "group_value_tuple": _wf_group_value((1, 2.5)),
+    "grouped_all_inputs": _wf_grouped_all_inputs,
+    "grouped_chain": _wf_grouped_chain,
+    "grouped_nested": _wf_grouped_nested,
+    "grouped_port_list": _wf_grouped_port_list,
+    "grouped_shared_input": _wf_grouped_shared_input,
+    "grouped_single_node": _wf_grouped_single_node,
     "higher_order": _wf_higher_order,
     "isolate": _wf_isolate,
     "keyword_input_labels": _wf_keyword_input_labels,
     "keyword_labels": _wf_keyword_labels,
+    "list_group": _wf_list_group,
     "multi_out_group": _wf_multi_output_group,
     "multi_output_collection_labels": _wf_multi_output_collection_labels,
     "multi_output_keyword_labels": _wf_multi_output_keyword_labels,
@@ -658,7 +732,12 @@ FORMATS = ("code", "json")
 # Every (entry, format) pair that does not round-trip today, and the rule it
 # breaks.  One pair per line, sorted by entry: delete a line when its pair
 # passes, and a reason when no line uses it any more.
-_EXPECTED_FAILURES = {}
+_EXPECTED_FAILURES = {
+    ("grouped_port_list", "code"): (
+        "a value the call of a group factory gives a PortList's dynamic port "
+        "does not reach the inner node"
+    ),
+}
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
