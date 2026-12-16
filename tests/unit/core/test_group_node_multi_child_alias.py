@@ -197,16 +197,6 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         self.assertAlmostEqual(wf.a.outputs.result.value, 10.0)
         self.assertAlmostEqual(wf.b.outputs.result.value, 15.0)
 
-    def test_ungroup_restores_both_edges(self):
-        """After ungrouping, both original edges (src→a.x and src→b.x) exist."""
-        wf = self._make_fanout_workflow()
-        wf._graph.group_nodes(["a", "b"], "grp")
-        wf._graph.ungroup_node("grp")
-
-        edge_targets = {(e.target, e.targetHandle) for e in wf._graph.edges}
-        self.assertIn(("a", "x"), edge_targets)
-        self.assertIn(("b", "x"), edge_targets)
-
     def test_ungroup_gives_back_the_graph_that_was_grouped(self):
         """The same document, connections and hashes, and the inner nodes follow
         their source again: a change upstream changes their hashes."""

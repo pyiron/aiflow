@@ -24,6 +24,7 @@ the string ``"Node"``, which the self-edge injection in
 "higher-order" corpus member.
 """
 
+import ast
 import importlib
 import tempfile
 import unittest
@@ -524,6 +525,26 @@ def _wf_grouped_port_lists_same_label():
     return wf
 
 
+def _wf_grouped_outputs():
+    """Two grouped nodes with outputs of the same name, each used outside."""
+    wf = Workflow("grouped_outputs")
+    wf.a = Add(x=1.0)
+    wf.m = Mul(x=wf.a, y=2.0)
+    wf.p = Add(x=wf.a)
+    wf.q = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="G")
+    return wf
+
+
+def _wf_grouped_node_value():
+    """A node that takes another node, outside the group, as a value."""
+    wf = Workflow("grouped_node_value")
+    wf.linear = Linear()
+    wf.e = Evaluate(calculator=wf.linear, x_values=[1.0, 2.0])
+    wf.graph.group_nodes(["e"], group_name="G")
+    return wf
+
+
 def _wf_grouped_required_inputs():
     """Inputs without a default, one fed from outside and one set."""
     wf = Workflow("grouped_required_inputs")
@@ -767,6 +788,8 @@ CORPUS = {
     "grouped_container_defaults": _wf_grouped_container_defaults,
     "grouped_inside_group": _wf_grouped_inside_group,
     "grouped_nested": _wf_grouped_nested,
+    "grouped_node_value": _wf_grouped_node_value,
+    "grouped_outputs": _wf_grouped_outputs,
     "grouped_port_list": _wf_grouped_port_list,
     "grouped_port_list_fed_inside": _wf_grouped_port_list_fed_inside,
     "grouped_port_lists_same_label": _wf_grouped_port_lists_same_label,
@@ -852,6 +875,29 @@ def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     assert not _differences(_results(wf2), original)
 
 
+@pytest.mark.parametrize("name", ["grouped_chain", "grouped_nested", "list_group"])
+def test_a_canvas_group_has_the_source_of_the_factory_it_reloads_to(name, tmp_path):
+    """The round-trip test leaves printed sources out, since a factory written
+    by hand is printed differently; a group made from a graph's own nodes has
+    the printed one from the start.  Compared without the definitions and
+    imports it takes along."""
+
+    def definitions(wf):
+        return {
+            label: [
+                ast.dump(statement)
+                for statement in ast.parse(entry["factory_source"]).body
+                if getattr(statement, "name", None) == label
+            ]
+            for label, entry in wf.graph.to_dict()["nodes"].items()
+            if "subgraph" in entry
+        }
+
+    wf = CORPUS[name]()
+    reloaded = Workflow.load(wf.save(tmp_path, format="code"))
+    assert definitions(wf) == definitions(reloaded)
+
+
 def test_every_expected_failure_names_a_corpus_entry_and_format():
     """A mark left behind for a renamed or removed entry would never run."""
     assert set(_EXPECTED_FAILURES) <= {(n, f) for n in CORPUS for f in FORMATS}
@@ -917,9 +963,9 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
     parameter started hashing differently, so DB entry 226 stopped matching
     after a workflow save+reload.
 
-    The fix lives in ``core/groups.py`` ``WorkflowGroupFactory.__call__``: after
-    ``_clear_sentinels``, clear ``_has_explicit_default`` on any boundary port
-    whose value still equals its default.  Call syntax is deliberately not part
+    ``GroupNode._set_factory`` (``core/node.py``) keeps the rule: it clears
+    ``_has_explicit_default`` on any boundary port whose value still equals its
+    default.  Call syntax is deliberately not part
     of the rule — ``AddGroup()`` and ``AddGroup(x=0.0)`` compute the same thing
     and must hash the same (see ``test_group_hashing.py``).
     """
@@ -954,8 +1000,7 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
         self.assertFalse(
             getattr(port_z, "_has_explicit_default", True),
             "Port 'z' is at its factory default; _has_explicit_default must be "
-            "False so it is excluded from the hash.  This is the groups.py fix "
-            "for the schema-evolution hash bug.",
+            "False so it is excluded from the hash.",
         )
 
     def test_default_valued_port_excluded_from_hash(self):
