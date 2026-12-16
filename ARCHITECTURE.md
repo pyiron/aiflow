@@ -297,5 +297,8 @@ command line).
   the same workflow. A factory code can't import (from a script, a notebook or a
   function) is printed from its group's subgraph, which keeps edits made inside the
   group; its saved source is then the printed one, and saving again changes nothing.
+  A group made from a graph's own nodes (`Graph.group_nodes`: the GUI's Group, a list
+  assigned to a `Workflow`) is such a local factory, named after the group, so it is
+  already the group its code reloads to.
 - Exported code has one group style, `@group_node` factories: two styles drift apart,
   and a factory is how groups are written by hand.
