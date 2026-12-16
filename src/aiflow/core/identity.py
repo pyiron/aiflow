@@ -1,7 +1,10 @@
 """Private: a node's identity, the hash of its definition and inputs.
 
 The hash keys cached results, provenance (``Node.run_info.parent_hash``), port identity at
-group boundaries (``_source_hash``), queue and recovery keys and sweep cells.
+group boundaries (``_source_hash``), queue and recovery keys and sweep cells.  This
+module is the one place any key, or ``"<key>@<handle>"`` reference to a node's
+port, comes from: a run creates one :class:`Keys` and every consumer in it asks
+that, so each node's key is computed once per run.
 Use :func:`aiflow.core.get_hash`, and :func:`format_hash_diff` to explain why
 two nodes hash differently; the rest of this module is private.
 """
@@ -23,7 +26,47 @@ if TYPE_CHECKING:
     from aiflow.core.node import Node
 
 
-def node_to_jsongroup(node: Node) -> JSONGroup:
+class Keys:
+    """The keys of one run: each node's key is computed once.
+
+    A node is keyed as it stands when first asked, so a :class:`Keys` must not
+    outlive the run that created it: a later edit would not reach the key.
+    """
+
+    def __init__(self) -> None:
+        # id(node) -> (node, key); the node is kept so its id stays unique.
+        self._keys: dict[int, tuple[Node, str]] = {}
+
+    def of(self, node: Node, inputs: dict | None = None) -> str:
+        """The key of *node*.
+
+        *inputs* are literal values for some of its ports, used for this
+        key only instead of the ports' own literal values (a sweep cell); a
+        port fed by a source keeps its source's reference.  Such a key is
+        not memoized.
+        """
+        if inputs is None and id(node) in self._keys:
+            return self._keys[id(node)][1]
+        key = get_hash(node_to_jsongroup(node, self, inputs))
+        if inputs is None:
+            self._keys[id(node)] = (node, key)
+        return key
+
+    def ref(self, node: Node, handle: str) -> str:
+        """The reference ``"<key>@<handle>"`` to *node*'s port *handle*."""
+        return self.of(node) + "@" + handle
+
+    def entry(self, node: Node) -> tuple[str, dict]:
+        """*node*'s key and the JSON payload it is computed from: what the
+        database stores as the node's row."""
+        json_group = node_to_jsongroup(node, self)
+        return get_hash(json_group), json_group.data
+
+
+def node_to_jsongroup(
+    node: Node, keys: Keys | None = None, inputs: dict | None = None
+) -> JSONGroup:
+    keys = keys or Keys()
     # Use _module_path if available (more accurate than get_type for decorated nodes)
     if hasattr(node, "_module_path"):
         module_path = node._module_path
@@ -46,7 +89,7 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
 
     _, _, version = get_type(node)
 
-    inputs_jg = node_inputs_to_jsongroup(node)
+    inputs_jg = node_inputs_to_jsongroup(node, keys, inputs)
 
     try:
         from aiflow.core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS_ci
@@ -90,6 +133,9 @@ def get_hash(
 ) -> str:
     """
     Calculate the hash of a given node or JSONGroup.
+
+    A node is keyed with a fresh :class:`Keys`, so the key follows any edit
+    made since an earlier call.
 
     Args:
         obj_to_be_hashed (Node | JSONGroup): the object whose hash should be calculated.
@@ -215,66 +261,71 @@ def _stable_id_for_unserializable(raw: Any) -> str:
     return f"<unserializable:{type_id}>"
 
 
-def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
-    def resolve_connections(value: Any) -> Any:
-        # Return the raw value if the port is not connected.
-        if not value.connected:
-            raw = value._value
-            # Direct Node reference: hash it.
-            if isinstance(raw, _node.Node):
-                return get_hash(raw) + "@self"
-            # Check for a pre-computed source hash attached by GroupNode._sync_exposed_inputs.
-            # This covers inputs forwarded through a GroupNode boundary (e.g. engine forwarded
-            # from grace_engine → mu_mg.engine → inner.relaxed.engine) where no graph edge
-            # exists inside the subgraph to trace back to the outer source node.
-            _src_hash = getattr(value, "_source_hash", None)
-            if _src_hash:
-                return _src_hash
-            # For all pre-resolved inputs, check the node's internal graph edges
-            # first.  pull() resolves values but leaves port.connected=False on
-            # copies, so we trace the graph to recover the source reference.
-            # This covers both _do_not_serialize ports (engine) and regular node
-            # inputs (opt_parameters) that were wired before the copy was made.
-            graph = getattr(node, "_graph", None)
-            if graph is not None:
-                node_label = getattr(node, "label", None)
-                port_label = getattr(value, "label", None)
-                if node_label and port_label:
-                    for edge in getattr(graph, "edges", []):
-                        if (
-                            edge.target == node_label
-                            and edge.targetHandle == port_label
-                        ):
-                            src = graph.nodes.get(edge.source)
-                            if src is not None:
-                                return get_hash(src) + "@" + edge.sourceHandle
-            # No matching graph edge: fall back.
-            if getattr(raw, "_do_not_serialize", False):
-                return _stable_id_for_unserializable(raw)
-            return value.value
-        # Standard connection: the edge that feeds the port.
-        source = value.source()
-        if source is not None:
-            return get_hash(source[0]) + "@" + source[1]
-        # Fallback for connected ports whose edge is not in their node's graph.
-        # In this case `value._value` holds the source Port. Use its owner node
-        # and its label to build the hash reference.
-        if isinstance(value._value, Port):
-            src_port = value._value
-            # FIX: Check if src_port.node is actually a Node instance before hashing
-            if isinstance(src_port.node, _node.Node):
-                return get_hash(src_port.node) + "@" + src_port.label
-        # Self‑connection (sourceHandle == "self"): the port's internal `_value`
-        # holds the source node itself. Treat the label as "self".
-        # FIX: Check if value._value is actually a Node before hashing
-        if isinstance(value._value, _node.Node):
-            return get_hash(value._value) + "@self"
+def source_ref(port: Port, keys: Keys) -> str | None:
+    """Which key and handle feed *port*: ``"<key>@<handle>"``, or ``None``
+    when its value is a literal."""
+    raw = port._value
+    if not port.connected:
+        # Direct Node reference: hash it.
+        if isinstance(raw, _node.Node):
+            return keys.ref(raw, "self")
+        # Check for a pre-computed source hash attached by GroupNode._sync_exposed_inputs.
+        # This covers inputs forwarded through a GroupNode boundary (e.g. engine forwarded
+        # from grace_engine → mu_mg.engine → inner.relaxed.engine) where no graph edge
+        # exists inside the subgraph to trace back to the outer source node.
+        _src_hash = getattr(port, "_source_hash", None)
+        if _src_hash:
+            return _src_hash
+        # For all pre-resolved inputs, check the node's internal graph edges
+        # first.  pull() resolves values but leaves port.connected=False on
+        # copies, so we trace the graph to recover the source reference.
+        # This covers both _do_not_serialize ports (engine) and regular node
+        # inputs (opt_parameters) that were wired before the copy was made.
+        node = port.node
+        graph = getattr(node, "_graph", None)
+        if graph is not None:
+            node_label = getattr(node, "label", None)
+            port_label = getattr(port, "label", None)
+            if node_label and port_label:
+                for edge in getattr(graph, "edges", []):
+                    if edge.target == node_label and edge.targetHandle == port_label:
+                        src = graph.nodes.get(edge.source)
+                        if src is not None:
+                            return keys.ref(src, edge.sourceHandle)
+        return None
+    # Standard connection: the edge that feeds the port.
+    source = port.source()
+    if source is not None:
+        return keys.ref(*source)
+    # Fallback for connected ports whose edge is not in their node's graph.
+    # In this case `_value` holds the source Port. Use its owner node
+    # and its label to build the hash reference.
+    if isinstance(raw, Port) and isinstance(raw.node, _node.Node):
+        return keys.ref(raw.node, raw.label)
+    # Self‑connection (sourceHandle == "self"): the port's internal `_value`
+    # holds the source node itself. Treat the label as "self".
+    if isinstance(raw, _node.Node):
+        return keys.ref(raw, "self")
+    return None
 
-        # FIX: For other cases (numpy arrays, dataframes, etc.),
-        # don't try to hash the object directly. Instead return it as-is
-        # and let JSON serialization handle it. If it's not JSON-serializable,
-        # we'll catch that error and provide a better message.
-        return value._value
+
+def node_inputs_to_jsongroup(
+    node: Node, keys: Keys | None = None, inputs: dict | None = None
+) -> JSONGroup:
+    keys = keys or Keys()
+    inputs = inputs or {}
+
+    def resolve_connections(value: Any) -> Any:
+        ref = source_ref(value, keys)
+        if ref is not None:
+            return ref
+        if value.connected and value.label not in inputs:
+            # Numpy arrays, dataframes, etc.: left to JSON serialization.
+            return value._value
+        raw = inputs.get(value.label, value._value)
+        if getattr(raw, "_do_not_serialize", False):
+            return _stable_id_for_unserializable(raw)
+        return inputs.get(value.label, value.value)
 
     try:
         from aiflow.core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS
@@ -295,19 +346,18 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             # Comparing arrays with != returns an array of booleans, not a single boolean
             import numpy as np
 
+            value = inputs.get(k, v.value)
             # Special handling for numpy arrays
-            if isinstance(v.value, np.ndarray) or isinstance(v.default, np.ndarray):
+            if isinstance(value, np.ndarray) or isinstance(v.default, np.ndarray):
                 # For numpy arrays, we need to use np.array_equal for comparison
-                if isinstance(v.value, np.ndarray) and isinstance(
-                    v.default, np.ndarray
-                ):
-                    is_different = not np.array_equal(v.value, v.default)
+                if isinstance(value, np.ndarray) and isinstance(v.default, np.ndarray):
+                    is_different = not np.array_equal(value, v.default)
                 else:
                     # One is array, one is not => definitely different
                     is_different = True
             else:
                 # Standard comparison for other types
-                is_different = not values_equal(v.value, v.default)
+                is_different = not values_equal(value, v.default)
 
             # Handle special cases (None, empty collections, etc.)
             if is_different or v._has_explicit_default:

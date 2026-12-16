@@ -134,7 +134,7 @@ def test_an_unhashable_node_still_runs_without_a_cache_key(monkeypatch):
     def boom(*args, **kwargs):
         raise TypeError("cannot hash this")
 
-    monkeypatch.setattr(remote_cache, "get_hash", boom)
+    monkeypatch.setattr(remote_cache.Keys, "of", boom)
     node = Add()
     assert recovery_hash(node) is None
     assert executorlib_submit_kwargs(node, FakeExecutorlibExecutor()) == {}

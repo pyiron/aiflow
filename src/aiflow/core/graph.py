@@ -22,7 +22,7 @@ from ._html import html_table
 from .cancellation import GraphCancelled, current_cancel, publish_cancel
 from .edge import Edge
 from .graph_utils import collapse_node, expand_node
-from .identity import get_hash
+from .identity import Keys
 from .node import (
     GroupNode,
     Node,
@@ -908,7 +908,7 @@ class Graph:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _sync_exposed_inputs(group_node: "GroupNode") -> None:
+    def _sync_exposed_inputs(group_node: "GroupNode", keys: Keys) -> None:
         """
         Forward the current value of each exposed group input port to the
         corresponding child node input port inside the subgraph.
@@ -921,6 +921,8 @@ class Graph:
         ----------
         group_node:
             The :class:`GroupNode` whose exposed inputs should be synced.
+        keys:
+            The keys of the run, which the source references are taken from.
         """
 
         def _forward_port_value(group_port, child_node, child_port_name):
@@ -935,7 +937,7 @@ class Graph:
             source = group_port.source()
             if source is not None:
                 try:
-                    _src_hash = get_hash(source[0]) + "@" + source[1]
+                    _src_hash = keys.ref(*source)
                     _src_node = source[0]
                 except Exception:
                     pass
@@ -1222,7 +1224,7 @@ class Graph:
         #        so they are not lost when the group node is removed.
         # Output: sync computed child output values back to group ports
         #         so any downstream state is preserved.
-        self._sync_exposed_inputs(group_node)
+        self._sync_exposed_inputs(group_node, Keys())
         self._sync_exposed_outputs(group_node)
 
         # ----------------------------------------------------------
@@ -2180,7 +2182,7 @@ class Graph:
         )
 
     def _trim_to_needed(
-        self, ordered_nodes: list, store, store_all: bool = False
+        self, ordered_nodes: list, store, keys: Keys, store_all: bool = False
     ) -> list:
         """Prune nodes whose outputs are not needed because all their downstream
         consumers can be restored from hash-based storage.
@@ -2204,7 +2206,7 @@ class Graph:
 
         def key(node):
             try:
-                return get_hash(node)
+                return keys.of(node)
             except Exception:  # not restorable; run_cached reports it
                 return None
 
@@ -2422,12 +2424,16 @@ class Graph:
         the whole level is back.  Either way every node goes through the same
         lookup and save (:func:`~aiflow.core.result_store.start_cached`), and
         every status change and log message happens on this thread.
+
+        The run's :class:`~aiflow.core.identity.Keys` are created here and
+        shared by everything in it that asks for a node's key.
         """
         record = resolve_recording(self)
+        keys = Keys()
         ordered = self.topological_sort()
         if node_subset is not None:
             ordered = [n for n in ordered if n.label in node_subset]
-        ordered = self._trim_to_needed(ordered, store, store_all)
+        ordered = self._trim_to_needed(ordered, store, keys, store_all)
 
         # Announce the whole work list up front so the GUI can show what is
         # about to run, not just what is running right now.
@@ -2495,7 +2501,7 @@ class Graph:
 
                 # Sync exposed inputs for GroupNodes before execution.
                 if isinstance(node, GroupNode):
-                    self._sync_exposed_inputs(node)
+                    self._sync_exposed_inputs(node, keys)
 
                 # Restore, or execute and store: the one place that decides.
                 # Live graph structure, not the stored ``is_terminal`` column:
@@ -2509,6 +2515,7 @@ class Graph:
                     store_all=store_all,
                     record=record,
                     logger=logger,
+                    keys=keys,
                 )
                 if save is None:
                     self._set_status(node, NodeStatus.CACHED)
@@ -2521,7 +2528,7 @@ class Graph:
                     continue
                 started.append((node, save))
 
-            outcomes = self._execute_level(started, store, executor)
+            outcomes = self._execute_level(started, store, executor, keys)
 
             # Every node of the level is accounted for before the first
             # failure is raised: what did finish is saved and passed on.
@@ -2591,7 +2598,7 @@ class Graph:
 
         return self._run_result(has_value)
 
-    def _execute_level(self, started: list, store, executor) -> list:
+    def _execute_level(self, started: list, store, executor, keys: Keys) -> list:
         """Run the nodes of *started*, ``(node, save)`` pairs; return each
         one's exception, or ``None``.
 
@@ -2605,7 +2612,7 @@ class Graph:
                     self._wire_inputs(node)
                     with (
                         self._status_reporting_subgraph_of(node),
-                        publish_run_node(self, node, store),
+                        publish_run_node(self, node, store, keys),
                     ):
                         node.run()
                 except Exception as error:
@@ -2626,7 +2633,9 @@ class Graph:
                     lent.enter_context(
                         self._status_reporting_subgraph_of(node, status=False)
                     )
-                    futures.append(executor.submit(_RunInContext(self, node, store)))
+                    futures.append(
+                        executor.submit(_RunInContext(self, node, store, keys))
+                    )
                 except Exception as error:
                     futures.append(error)
             concurrent.futures.wait(
@@ -3128,9 +3137,9 @@ class _RunInContext:
     process, only the node goes: none of that context can follow it there.
     """
 
-    def __init__(self, graph, node, store):
+    def __init__(self, graph, node, store, keys):
         self.node = node
-        self._context = (graph, store, run_is_non_modal(), run_is_retry())
+        self._context = (graph, store, keys, run_is_non_modal(), run_is_retry())
         self._cancel = current_cancel()
         # collect_executors()' list.  Read from remote_cache's thread-local
         # because remote_cache has no function to publish it yet.
@@ -3147,12 +3156,12 @@ class _RunInContext:
     def __call__(self):
         if self._context is None:
             return self.node.run()
-        graph, store, non_modal, retry = self._context
+        graph, store, keys, non_modal, retry = self._context
         previous = getattr(_remote_run_state, "used_executors", None)
         _remote_run_state.used_executors = self._used_executors
         try:
             with (
-                publish_run_node(graph, self.node, store),
+                publish_run_node(graph, self.node, store, keys),
                 publish_non_modal(not non_modal),
                 publish_retry(retry),
                 publish_cancel(self._cancel),

@@ -7,7 +7,7 @@ import pathlib
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from aiflow.core.identity import get_hash
+from aiflow.core.identity import Keys
 from aiflow.core.paths import expand_user_path
 from aiflow.core.ports import NotData
 from aiflow.core.settings import storage_paths
@@ -70,7 +70,7 @@ def store_node_outputs(
         ValueError: If any output of the node is NOT_DATA.
     """
     if node_hash is None:
-        node_hash = get_hash(node)
+        node_hash = Keys().of(node)
     if storage_path is None:
         storage_path = storage_paths().data
     else:

@@ -6,11 +6,8 @@ ready.  The GUI showed the value, but a run read the port's default instead:
 ``temperature=300.0`` (a parameter without a default) arrived in the node as ``None``.
 """
 
-from aiflow.core import Workflow
-from aiflow.database.instance_database.node import (
-    get_hash,
-    restore_node_from_database,
-)
+from aiflow.core import Workflow, get_hash
+from aiflow.database.instance_database.node import restore_node_from_database
 from fixtures.memory_db import MemoryDB
 from fixtures.nodes import Add, ScaleBy
 

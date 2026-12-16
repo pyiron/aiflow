@@ -37,10 +37,10 @@ from aiflow.core import (
     Node,
     QueueJobFailed,
     Workflow,
-    get_hash,
     get_node_from_path,
     secrets,
 )
+from aiflow.core.identity import Keys
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.discovery import (
@@ -962,6 +962,7 @@ class PyironFlowWidget:
             # node that was actually submitted.
             from aiflow.core.remote_cache import is_outstanding_submission
 
+            keys = Keys()
             for node in self.graph.nodes.values():
                 port = node.inputs.ports.get("executor")
                 if port is None or not getattr(port, "connected", False):
@@ -973,7 +974,7 @@ class PyironFlowWidget:
                     # This session ran it; what it saw beats what the row says.
                     continue
                 try:
-                    node_hash = get_hash(node)
+                    node_hash = keys.of(node)
                     if is_outstanding_submission(self.db.read(node_hash)):
                         node.last_run_status = NodeStatus.SUBMITTED
                 except Exception:
@@ -1012,7 +1013,7 @@ class PyironFlowWidget:
                 return
 
             # The store the tab's next run uses, asked with the run's key.
-            if resolve_store(self.graph).exists(get_hash(node)):
+            if resolve_store(self.graph).exists(Keys().of(node)):
                 node.last_run_status = NodeStatus.WILL_LOAD_FROM_CACHE
                 self._node_status[label] = NodeStatus.WILL_LOAD_FROM_CACHE
                 self._push_node_status()
