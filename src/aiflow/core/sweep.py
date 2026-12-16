@@ -170,7 +170,8 @@ def _set_sweep_inputs(node, input_label: str, value) -> dict:
     items = [value] if len(labels) == 1 else _sweep_items(labels, value)
     for label, item in zip(labels, items):
         node.inputs.__setattr__(label, item)
-    return {label: node.inputs.ports[label].value for label in labels}
+    ports = node.inputs.ports
+    return {label: ports[label].value for label in labels if label in ports}
 
 
 def _warn_about_set_swept_ports(node, labels: list[str]) -> None:

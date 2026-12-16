@@ -400,12 +400,10 @@ def test_a_set_input_has_the_same_key_in_every_process(tmp_path):
 
 
 _DIAMONDS = """
-import tempfile
-
 from aiflow.core import FileStore, Workflow, get_hash
 from fixtures.nodes import Add
 
-wf = Workflow("d", store=FileStore(tempfile.mkdtemp()))
+wf = Workflow("d", store=FileStore("results"))
 prev = wf.n0 = Add(x=1.0)
 for i in range(40):
     left = Add(x=prev.outputs.result)
@@ -423,10 +421,16 @@ wf.run()
 
 
 @pytest.mark.slow
-def test_the_key_of_a_graph_with_many_paths_costs_one_step_per_node():
+def test_the_key_of_a_graph_with_many_paths_costs_one_step_per_node(tmp_path):
     # 40 diamonds: 121 nodes, 2**40 paths.  A key that follows every path
     # again never finishes; one that computes each source's key once takes
     # well under a second.
-    unit = os.path.join(os.path.dirname(__file__), "..")
+    unit = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([unit, *sys.path])}
-    subprocess.run([sys.executable, "-c", _DIAMONDS], env=env, check=True, timeout=60)
+    subprocess.run(
+        [sys.executable, "-c", _DIAMONDS],
+        env=env,
+        cwd=tmp_path,
+        check=True,
+        timeout=60,
+    )
