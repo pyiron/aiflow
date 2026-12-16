@@ -12,10 +12,10 @@ import logging
 from concurrent.futures import Future, as_completed
 from contextlib import contextmanager
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from aiflow.core.identity import get_hash
+from aiflow.core.identity import Keys
 from aiflow.core.node import inject_executor_resource_kwargs
 from aiflow.core.result_store import (
     CheckpointStore,
@@ -67,12 +67,14 @@ class _CellStorage:
     """Where the cells of one sweep are stored.
 
     *record* is the run's ``Workflow.storage_enabled``; *parent_hash* is what
-    each cell's row links back to, ``None`` for a store without rows.
+    each cell's row links back to, ``None`` for a store without rows; *keys*
+    are the run's, which each cell is keyed with, or fresh ones.
     """
 
     store: ResultStore
     record: bool
     parent_hash: str | None
+    keys: Keys = field(default_factory=Keys)
 
 
 def _cell_storage(node) -> _CellStorage:
@@ -83,13 +85,17 @@ def _cell_storage(node) -> _CellStorage:
     run = current_run_node()
     graph = run.graph if run is not None else getattr(node, "_graph", None)
     store = resolve_store(None if run is not None else graph)
-    parent_hash = _parent_hash(node) if isinstance(store, CheckpointStore) else None
-    return _CellStorage(store, resolve_recording(graph), parent_hash)
+    keys = run.keys if run is not None else Keys()
+    parent_hash = (
+        _parent_hash(node, keys) if isinstance(store, CheckpointStore) else None
+    )
+    return _CellStorage(store, resolve_recording(graph), parent_hash, keys)
 
 
-def _run_cell(node, cells: _CellStorage | None) -> Any:
+def _run_cell(node, cells: _CellStorage | None, swept: dict) -> Any:
     """Run one cell, restoring it from or saving it to *cells* when the
-    template keeps its outputs.
+    template keeps its outputs.  *swept* are the cell's swept values
+    (:func:`_set_sweep_inputs`), which its key is taken with.
 
     Without *cells* (a worker that has no store), or when the template does not
     store, this is exactly ``node.run()``.
@@ -102,7 +108,15 @@ def _run_cell(node, cells: _CellStorage | None) -> Any:
         node.run()
         node.run_info.parent_hash = cells.parent_hash
 
-    run_cached(node, cells.store, run, is_terminal=False, record=cells.record)
+    run_cached(
+        node,
+        cells.store,
+        run,
+        is_terminal=False,
+        record=cells.record,
+        keys=cells.keys,
+        inputs=swept,
+    )
     return node._collect_outputs()
 
 
@@ -147,14 +161,17 @@ def _sweep_items(labels: list[str], value) -> list:
     return list(value)
 
 
-def _set_sweep_inputs(node, input_label: str, value) -> None:
-    """Set the swept port(s) of *node* — one value per label in *input_label*."""
+def _set_sweep_inputs(node, input_label: str, value) -> dict:
+    """Set the swept port(s) of *node* — one value per label in *input_label*.
+
+    Returns the values the ports took, by label: what the cell is keyed with.
+    """
     labels = _sweep_labels(input_label)
-    if len(labels) == 1:
-        node.inputs.__setattr__(labels[0], value)
-        return
-    for label, item in zip(labels, _sweep_items(labels, value)):
+    items = [value] if len(labels) == 1 else _sweep_items(labels, value)
+    for label, item in zip(labels, items):
         node.inputs.__setattr__(label, item)
+    ports = node.inputs.ports
+    return {label: ports[label].value for label in labels if label in ports}
 
 
 def _warn_about_set_swept_ports(node, labels: list[str]) -> None:
@@ -182,8 +199,8 @@ def _warn_about_set_swept_ports(node, labels: list[str]) -> None:
 
 def _run_cell_closure(node, input_label, value, cells):
     """Module-level (picklable) worker for the parallel iteration path."""
-    _set_sweep_inputs(node, input_label, value)
-    return _run_cell(node, cells)
+    swept = _set_sweep_inputs(node, input_label, value)
+    return _run_cell(node, cells, swept)
 
 
 def _cell_copy(node):
@@ -236,8 +253,16 @@ def _restore_on_client(node, input_label, value, cells):
     The lookup is :func:`run_cached`'s; it runs nothing here, because the
     cell runs on the executor if it is not stored.
     """
-    _set_sweep_inputs(node, input_label, value)
-    if not run_cached(node, cells.store, lambda: None, is_terminal=False, record=False):
+    swept = _set_sweep_inputs(node, input_label, value)
+    if not run_cached(
+        node,
+        cells.store,
+        lambda: None,
+        is_terminal=False,
+        record=False,
+        keys=cells.keys,
+        inputs=swept,
+    ):
         return None
     future = Future()
     future.set_result(node._collect_outputs())
@@ -255,8 +280,9 @@ def _store_on_client(out, node, input_label, value, cells, cache_directory=None)
     from aiflow.core.node import set_node_outputs
     from aiflow.core.remote_cache import carry_over_provenance
 
-    _set_sweep_inputs(node, input_label, value)
-    carry_over_provenance(node, cells.store, get_hash(node), cache_directory)
+    swept = _set_sweep_inputs(node, input_label, value)
+    key = cells.keys.of(node, swept)
+    carry_over_provenance(node, cells.store, key, cache_directory)
     node.run_info.parent_hash = cells.parent_hash
     run_cached(
         node,
@@ -264,10 +290,12 @@ def _store_on_client(out, node, input_label, value, cells, cache_directory=None)
         lambda: set_node_outputs(node, out),
         is_terminal=False,
         record=cells.record,
+        keys=cells.keys,
+        inputs=swept,
     )
 
 
-def _parent_hash(node):
+def _parent_hash(node, keys: Keys):
     """Hash of the sweep running *node* — what each cell row links to.
 
     Falls back to the template's own hash outside a graph run, where nothing
@@ -279,7 +307,7 @@ def _parent_hash(node):
     if run is not None and run.node is not node and run.node_hash:
         return run.node_hash
     try:
-        return get_hash(node)
+        return keys.of(node)
     except Exception:  # noqa: BLE001 — provenance link is best-effort
         return None
 
@@ -364,10 +392,10 @@ def _submit_cells(node, input_label, values, executor, cells, stores, to_store) 
     pending: list[str] = []
     submitted_now = False
     for idx, value in enumerate(values):
-        _set_sweep_inputs(node, input_label, value)
+        swept = _set_sweep_inputs(node, input_label, value)
         label = f"{getattr(node, 'label', 'cell')}[{idx}]"
         try:
-            cell_hash = get_hash(node)
+            cell_hash = cells.keys.of(node, swept)
         except Exception:  # noqa: BLE001 — unhashable: run it unrecoverably
             cell_hash = None
         if cell_hash is None:
@@ -525,9 +553,9 @@ def _run_sweep_unguarded(
     if executor is None:
         # Sequential execution
         for value in values:
-            _set_sweep_inputs(node, input_label, value)
+            swept = _set_sweep_inputs(node, input_label, value)
             try:
-                out = _run_cell(node, cells)
+                out = _run_cell(node, cells, swept)
                 if copy_results:
                     out = copy(out)
                 err = None
@@ -651,8 +679,8 @@ def run_fold(node, input_label: str, values, initial):
     result = initial
     with _swept_ports_restored(node, labels):
         for value in values:
-            _set_sweep_inputs(node, input_label, (result, value))
-            result = copy(_run_cell(node, cells))
+            swept = _set_sweep_inputs(node, input_label, (result, value))
+            result = copy(_run_cell(node, cells, swept))
     return result
 
 
@@ -684,8 +712,8 @@ def run_until(node, loop_variable: str, max_steps: int):
     x = node.inputs.ports[loop_variable].value
     with _swept_ports_restored(node, [loop_variable]):
         for n_steps in range(1, max_steps + 1):
-            _set_sweep_inputs(node, loop_variable, x)
-            x, done = _run_cell(node, cells)
+            swept = _set_sweep_inputs(node, loop_variable, x)
+            x, done = _run_cell(node, cells, swept)
             x = copy(x)
             if done:
                 return x, n_steps

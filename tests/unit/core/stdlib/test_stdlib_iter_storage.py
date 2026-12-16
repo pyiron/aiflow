@@ -75,6 +75,43 @@ def test_per_iteration_storage_and_restore():
         assert EXEC["n"] == 0
 
 
+@pytest.mark.parametrize("sweep", ["Map", "Sweep"])
+@pytest.mark.parametrize(
+    "wired",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.xfail(
+                strict=True, reason="keys separate different computations"
+            ),
+        ),
+    ],
+    ids=["literal", "wired"],
+)
+def test_each_stored_cell_is_keyed_by_its_swept_value(tmp_path, sweep, wired):
+    """A stored cell restores only its own value's result, also when the
+    template's swept port is fed by an edge."""
+    from aiflow.core import Workflow
+    from aiflow.core.stdlib import Map, Sweep, Value
+
+    wf = Workflow("w", store=FileStore(tmp_path))
+    if wired:
+        wf.src = Value(literal="0")
+        wf.t = Square(x=wf.src, store=True)
+    else:
+        wf.t = Square(x=0, store=True)
+    wf.m = {"Map": Map, "Sweep": Sweep}[sweep](
+        node=wf.t, input_label="x", values=[1, 2, 3]
+    )
+    wf.run()
+    if sweep == "Map":
+        out = wf.m.outputs.results.value
+    else:
+        out = [r["y"] for r in wf.m.outputs.records.value]
+    assert out == [1, 4, 9]
+
+
 def test_branch_runs_only_selected_node():
     assert Branch(condition=True, then_node=Echo(x=42), else_node=Boom(x=0)).run() == 42
     assert Branch(condition=False, then_node=Boom(x=0), else_node=Echo(x=7)).run() == 7

@@ -7,11 +7,7 @@ from typing import Any
 
 from aiflow.core import Edge, Graph
 from aiflow.core.graph_format import group_to_dict
-from aiflow.core.identity import (
-    format_hash_diff,
-    get_hash,
-    node_to_jsongroup,
-)
+from aiflow.core.identity import Keys, format_hash_diff
 from aiflow.core.node import GroupNode, Node
 from aiflow.core.ports import values_equal
 from aiflow.core.result_store import (
@@ -60,7 +56,7 @@ def recreate_node(
     return recreate_obj(module, qualname, version, init_args)
 
 
-def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
+def _provenance_for_port(node: "Node", port_name: str, val: Any, keys: Keys) -> dict:
     """Return a JSON-safe provenance record for a non-primitive port value.
 
     Looks up the upstream source node via the edge feeding the port to record its label
@@ -74,7 +70,7 @@ def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
         src_label = source[0].label
         src_port = source[1]
         try:
-            src_hash = get_hash(source[0])
+            src_hash = keys.of(source[0])
         except Exception:
             pass
 
@@ -286,13 +282,13 @@ def store_node_in_database(
                 stacklevel=2,
             )
 
-    node_jsongroup = node_to_jsongroup(node)
+    keys = Keys()
+    own_hash, node_dict = keys.entry(node)
     # Use caller-supplied hash when provided (e.g. the pre-execution hash captured
     # before a node mutated its input nodes during execution).  This ensures the
     # DB key matches the hash computed on the next run's lookup.
     if node_hash is None:
-        node_hash = get_hash(node_jsongroup)
-    node_dict = node_jsongroup.data
+        node_hash = own_hash
     output_path = None
     wants_outputs = always_store_own_outputs or (
         "store" in node.inputs.keys() and node.inputs.store.value
@@ -339,7 +335,7 @@ def store_node_in_database(
         else:
             # Non-primitive runtime resource (e.g. a SlurmClusterExecutor):
             # record provenance (type + source node hash) rather than the object.
-            _provenance_vals[k] = _provenance_for_port(node, k, val)
+            _provenance_vals[k] = _provenance_for_port(node, k, val, keys)
 
     # Compute the executor column value: hash of the upstream node connected to
     # the executor port (e.g. the SlurmExecutor node), so the full executor
@@ -350,7 +346,7 @@ def store_node_in_database(
         _executor_source = _executor_port.source()
         if _executor_source is not None:
             try:
-                executor_hash = get_hash(_executor_source[0])
+                executor_hash = keys.of(_executor_source[0])
             except Exception:
                 pass
 
@@ -402,7 +398,7 @@ def store_node_in_database(
 
     if verify_roundtrip:
         restored_node, _ = restore_node_from_database(db, node_hash)
-        restored_hash = get_hash(restored_node)
+        restored_hash = Keys().of(restored_node)
         if restored_hash != node_hash:
             diff = format_hash_diff(
                 node, restored_node, label1="original", label2="restored"
