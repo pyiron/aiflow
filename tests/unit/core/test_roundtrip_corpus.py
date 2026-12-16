@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from aiflow.core import NotData, Workflow, get_hash
+from aiflow.core import Edge, NotData, Workflow, get_hash
 from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
 from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
@@ -553,6 +553,20 @@ def _wf_grouped_reserved_port():
     return wf
 
 
+def _wf_grouped_copy():
+    """A group and an edited copy of it in the same graph."""
+    wf = Workflow("grouped_copy")
+    wf.s = Add(x=3.0)
+    wf.a = Add(x=wf.s)
+    wf.m = Mul(x=wf.a)
+    group = wf.graph.group_nodes(["a", "m"], group_name="G")
+    copy = group.copy()
+    wf.graph.add_node(copy)
+    wf.graph.add_edge(Edge("s", "result", copy.label, "x"))
+    copy.subgraph.nodes["m"].inputs["y"].value = 10.0
+    return wf
+
+
 def _wf_grouped_required_inputs():
     """Inputs without a default, one fed from outside and one set."""
     wf = Workflow("grouped_required_inputs")
@@ -794,6 +808,7 @@ CORPUS = {
     "grouped_all_inputs": _wf_grouped_all_inputs,
     "grouped_chain": _wf_grouped_chain,
     "grouped_container_defaults": _wf_grouped_container_defaults,
+    "grouped_copy": _wf_grouped_copy,
     "grouped_inside_group": _wf_grouped_inside_group,
     "grouped_nested": _wf_grouped_nested,
     "grouped_node_value": _wf_grouped_node_value,

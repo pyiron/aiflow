@@ -390,7 +390,9 @@ class Graph:
         """Add a node to the graph.
 
         Assigns a unique label if the provided label is already taken by a
-        *different* node object.
+        *different* node object.  A local group factory named after its group
+        takes the new name too: code defines each name once, so a copy that
+        kept it would be saved with the body of the original.
         """
         if not isinstance(node, Node):
             raise ValueError(f"add_node: node must be of type Node but is {type(node)}")
@@ -401,6 +403,15 @@ class Graph:
             counter += 1
         self.nodes[node.label] = node
         node._graph = self
+        if (
+            node.label != original_name
+            and isinstance(node, GroupNode)
+            and (node._factory_module, node._factory_name)
+            == ("__main__", original_name)
+        ):
+            self._name_local_factory(
+                node, inputs=node._factory_inputs, defaults=node._factory_defaults
+            )
 
     # ------------------------------------------------------------------
     # Edge management
@@ -870,17 +881,13 @@ class Graph:
         """Give *group_node* the identity of the ``@group_node`` factory named
         after it that saving prints, as loading that code would: a factory in
         ``__main__``, called with the group's unconnected input values."""
-        from .graph_to_workflow import group_node_definition_code
-
         connected = {
             e.targetHandle
             for e in group_node._graph.edges
             if e.target == group_node.label
         }
-        group_node._set_factory(
-            group_node.label,
-            "__main__",
-            nested=False,
+        Graph._name_local_factory(
+            group_node,
             inputs={
                 name: port._value
                 for name, port in group_node.inputs.ports.items()
@@ -892,6 +899,18 @@ class Graph:
                 if port.has_explicit_default
                 and isinstance(port.default, (str, int, float, bool, type(None)))
             },
+        )
+
+    @staticmethod
+    def _name_local_factory(
+        group_node: "GroupNode", *, inputs: dict, defaults: dict
+    ) -> None:
+        """Make *group_node* the factory of its own label in ``__main__``, with
+        the source saving prints for it."""
+        from .graph_to_workflow import group_node_definition_code
+
+        group_node._set_factory(
+            group_node.label, "__main__", nested=False, inputs=inputs, defaults=defaults
         )
         # Grouping saves nothing, so it takes any value; saving refuses it.
         group_node._set_factory_source(
