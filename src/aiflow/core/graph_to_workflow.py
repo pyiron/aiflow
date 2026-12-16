@@ -222,10 +222,12 @@ def _topological_order(nodes: dict, edges: list) -> list[str]:
         if edge["source"] in nodes and edge["target"] in nodes:
             pending[edge["target"]].add(edge["source"])
     order: list[str] = []
+    done: set[str] = set()
     while pending:
-        ready = [label for label, deps in pending.items() if not deps - set(order)]
+        ready = [label for label, deps in pending.items() if deps <= done]
         for label in ready or list(pending):
             order.append(label)
+            done.add(label)
             del pending[label]
     return order
 

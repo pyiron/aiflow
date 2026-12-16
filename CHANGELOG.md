@@ -30,7 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   factories: the list style and the `group_style` and `inline_local_nodes`
   arguments of `graph_to_workflow_code` and `Graph.save_as_code` are removed,
   and so are the GUI's code-view options; `graph_to_workflow_code` no longer
-  takes `workflow_name` or `wf_var`.  A printed file starts with a marker line
+  takes `workflow_name` or `wf_var`, `group_node_definition_code` no longer
+  takes `group_label` or `inline_local_nodes`, and
+  `aiflow.core.node_source.node_definition` no longer takes `isolate`.  A printed file starts with a marker line
   naming the document version (`PRINTED_MARKER`, `is_printed_by_aiflow`), writes
   values as the codec's expressions (`float("inf")`, `pathlib.Path(...)`,
   `np.array(...)`), every set input of a node including those at their

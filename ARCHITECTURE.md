@@ -290,6 +290,8 @@ command line).
   hand-written workflows keep their comments and formatting.
 - Workflows are written and kept as `.py`; the save document is the model. Saving
   prints the document as Python and never reads live objects, so both formats store
-  exactly the same workflow.
+  the same workflow. A factory code can't import (from a script, a notebook or a
+  function) is printed from its group's subgraph, which keeps edits made inside the
+  group; its saved source is then the printed one, and saving again changes nothing.
 - Exported code has one group style, `@group_node` factories: two styles drift apart,
   and a factory is how groups are written by hand.
