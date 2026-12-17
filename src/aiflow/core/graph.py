@@ -313,6 +313,11 @@ class Graph:
         force_module_reload=None,
         store: ResultStore | None = None,
     ):
+        if not isinstance(label, str):
+            raise TypeError(
+                f"A graph's label must be a string, got {type(label).__name__}: "
+                f"{label!r}"
+            )
         self.label = label
         self.description: str = ""
         self.nodes = NodesDict()  # label -> Node
