@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **Groups made with the GUI's Group command or by assigning a list to a
+  `Workflow` are now local `@group_node` factories** named after the group
+  (`Graph.group_nodes`), exactly the group their saved code loads back to.
+  Their hashes and the hashes of every node downstream change, so cached
+  results are recomputed once.  Files saved before this still load, but
+  saving one as `.py` asks you to regroup such a group.
+  Such a group shows the ports of a `PortList` as ordinary inputs; add or
+  remove ports on the node inside the group.  A pasted group that gets a
+  new label because its name is taken becomes a factory of that name.
 - **`rename_node_type` and `rename_port` also rewrite saved JSON workflows and
   the database's group definitions**, and report one change record per
   changed file or database row, saying what was renamed, instead of one per

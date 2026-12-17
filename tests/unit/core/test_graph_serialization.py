@@ -515,6 +515,15 @@ def _set_inner(value):
     return graph
 
 
+def _set_grouped(value):
+    """Set before the node is grouped: grouping saves nothing, so it takes a
+    value that saving refuses."""
+    wf = Workflow("w")
+    wf.n = Echo(value)
+    wf.graph.group_nodes(["n"], group_name="G")
+    return wf.graph
+
+
 def _set_nested(value):
     wf = Workflow("w")
     wf.g = NestedEchoGroup()
@@ -526,6 +535,7 @@ PLACEMENTS = {
     "top": _set_top,
     "surface": _set_surface,
     "inner": _set_inner,
+    "grouped": _set_grouped,
     "nested": _set_nested,
 }
 
@@ -543,6 +553,7 @@ _PORT = {
     "top": "a.value",
     "surface": "g.value",
     "inner": "G/N.value",
+    "grouped": "G.value",
     "nested": "g/inner.value",
 }
 

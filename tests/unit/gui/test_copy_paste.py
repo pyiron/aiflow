@@ -127,6 +127,29 @@ def test_a_pasted_node_is_the_node_that_was_copied(widget, label):
     assert get_hash(clone) == get_hash(original)
 
 
+def test_an_edit_inside_a_pasted_group_is_saved_as_code(widget, tmp_path):
+    """The group and its copy are two factories in the file."""
+    from aiflow.core import Graph
+
+    # At its default, so that the group doesn't expose it.
+    y = widget.graph.nodes["b"].inputs["y"]
+    y.value = y.default
+    widget.graph.group_nodes(["b"], group_name="G")
+    widget.dispatch_command("copyNodes", clipboard_payload("G"))
+    widget.dispatch_command("pasteNodes", clipboard_payload("G"))
+    inner = widget.graph.nodes["G_1"].subgraph.nodes["b"]
+    inner.inputs["y"].value = 10.0
+
+    saved = tmp_path / "pasted.py"
+    widget.graph.save_as_code(saved)
+    reloaded = Graph.load_from_code(saved)
+    values = {
+        label: reloaded.nodes[label].subgraph.nodes["b"].inputs["y"].value
+        for label in ("G", "G_1")
+    }
+    assert values == {"G": y.default, "G_1": 10.0}
+
+
 def test_paste_logs_a_friendly_message(widget):
     widget.dispatch_command("copyNodes", clipboard_payload("a"))
     widget.dispatch_command("pasteNodes", clipboard_payload("a"))

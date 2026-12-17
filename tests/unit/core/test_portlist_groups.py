@@ -59,6 +59,15 @@ def wf():
 # ═══════════════════════════════════════════════════════════════════════
 
 
+def test_a_group_of_graph_nodes_exposes_the_dynamic_ports_only():
+    """As ordinary inputs; the declaration stays on the node inside."""
+    w = Workflow("wf")
+    w.j = JoinValues(items={"c": 1, "d": 2})
+    group = w.graph.group_nodes(["j"], group_name="G", expose_all_inputs=True)
+    assert {"c", "d"} <= set(_visible(group))
+    assert _visible(group) == _surface(group)
+
+
 class TestGroupPortListConstruction:
     def test_declaration_is_hidden_and_children_are_visible(self):
         w = Workflow("w")

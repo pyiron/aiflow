@@ -39,7 +39,13 @@ import re
 import unicodedata
 from typing import Literal
 
-from .graph_format import FORMAT_VERSION, graph_to_dict, group_to_dict, upgrade
+from .graph_format import (
+    FORMAT_VERSION,
+    OnUnsavable,
+    graph_to_dict,
+    group_to_dict,
+    upgrade,
+)
 from .node_source import _is_local_module
 from .paths import expand_user_path
 from .ports import NotData, PortCollection
@@ -118,11 +124,13 @@ def graph_to_workflow_code(graph) -> str:
     return document_to_code(graph_to_dict(graph))
 
 
-def group_node_definition_code(group_node) -> str:
+def group_node_definition_code(
+    group_node, *, on_unsavable: OnUnsavable = "raise"
+) -> str:
     """The imports and ``@group_node`` factory of *group_node*, printed from
-    its subgraph."""
+    its subgraph.  *on_unsavable* is that of :func:`group_to_dict`."""
     printer = _Printer()
-    printer.define_group(upgrade(group_to_dict(group_node)))
+    printer.define_group(upgrade(group_to_dict(group_node, on_unsavable=on_unsavable)))
     return "\n".join([*printer.import_lines(), "", "", *printer.definitions])
 
 

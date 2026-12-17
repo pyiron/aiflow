@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import unittest
 
-from aiflow.core import Workflow, group_node
+from aiflow.core import Workflow, get_hash, group_node
 from aiflow.core.node import as_function_node
 
 # ── Shared building blocks ────────────────────────────────────────────────────
@@ -197,15 +197,59 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         self.assertAlmostEqual(wf.a.outputs.result.value, 10.0)
         self.assertAlmostEqual(wf.b.outputs.result.value, 15.0)
 
-    def test_ungroup_restores_both_edges(self):
-        """After ungrouping, both original edges (src→a.x and src→b.x) exist."""
+    def test_ungroup_drops_only_the_edge_of_a_port_removed_in_the_group(self):
+        """Every other node and edge comes back."""
         wf = self._make_fanout_workflow()
-        wf._graph.group_nodes(["a", "b"], "grp")
+
+        def edges():
+            return {(e.source, e.target, e.targetHandle) for e in wf._graph.edges}
+
+        self.assertEqual(edges(), {("src", "a", "x"), ("src", "b", "x")})
+        group = wf._graph.group_nodes(["a", "b"], "grp")
+        group.subgraph.delete_port("b", "x", is_input=True)
         wf._graph.ungroup_node("grp")
 
-        edge_targets = {(e.target, e.targetHandle) for e in wf._graph.edges}
-        self.assertIn(("a", "x"), edge_targets)
-        self.assertIn(("b", "x"), edge_targets)
+        self.assertEqual(set(wf._graph.nodes), {"src", "a", "b"})
+        self.assertEqual(edges(), {("src", "a", "x")})
+
+    def test_ungroup_disconnects_the_consumer_of_an_output_removed_in_the_group(self):
+        wf = self._make_fanout_workflow()
+        wf.sink = Scale(x=wf.b)
+        group = wf._graph.group_nodes(["a", "b"], "grp")
+        group.subgraph.delete_port("b", "result", is_input=False)
+        wf._graph.ungroup_node("grp")
+
+        self.assertNotIn("sink", {e.target for e in wf._graph.edges})
+        port = wf.sink.inputs.ports["x"]
+        self.assertFalse(port.connected)
+        self.assertEqual(port.value, port.default)
+
+    def test_ungroup_gives_back_the_graph_that_was_grouped(self):
+        """The same document, connections and hashes, and the inner nodes follow
+        their source again: a change upstream changes their hashes."""
+        wf = self._make_fanout_workflow()
+        wf.sink = Scale(x=wf.b)
+
+        def state():
+            graph = wf._graph
+            return (
+                graph.to_dict(),
+                {n: get_hash(node) for n, node in graph.nodes.items()},
+                {
+                    (n, name): port.connected
+                    for n, node in graph.nodes.items()
+                    for name, port in node.inputs.ports.items()
+                },
+            )
+
+        before = state()
+        wf._graph.group_nodes(["a", "b"], "grp")
+        wf._graph.ungroup_node("grp")
+        self.assertEqual(state(), before)
+
+        wf.src.inputs.value.value = 7.0
+        for name in ("a", "b"):
+            self.assertNotEqual(get_hash(wf._graph.nodes[name]), before[1][name])
 
 
 if __name__ == "__main__":

@@ -198,7 +198,8 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
     """Merge all nodes and edges from *source* into *target*.
 
     Nodes whose labels already exist in *target* are silently renamed by
-    :meth:`Graph.add_node` (appends ``_1``, ``_2``, …).  Edges are
+    :meth:`Graph.add_copy` (appends ``_1``, ``_2``, …), a local group
+    factory named after its group with it.  Edges are
     translated to use the renamed labels so internal connectivity is
     preserved.
     """
@@ -206,7 +207,7 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
     label_map: dict[str, str] = {}
     for old_label in list(source_copy.nodes.keys()):
         node = source_copy.nodes[old_label]
-        target.add_node(node)
+        target.add_copy(node)
         label_map[old_label] = node.label
 
     for edge in source_copy.edges:
@@ -3045,7 +3046,7 @@ class PyironFlowWidget:
                 list(upstream_graph.nodes.keys()), group_name=group_label
             )
             gn = next(iter(upstream_graph.nodes.values()))
-            self.graph.add_node(gn)
+            self.graph.add_copy(gn)
             self.update_gui()
             self._add_log_entry(
                 "info", f"db_add_as_group: added '{gn.label}' to current graph."
@@ -5517,7 +5518,7 @@ class PyironFlowWidget:
 
                 clone = self._clone_node_for_paste(source_node)
                 clone.label = old_label
-                self.graph.add_node(clone)  # dedups the label if taken
+                self.graph.add_copy(clone)  # dedups the label if taken
                 label_map[old_label] = clone.label
 
                 x = float(item.get("x", 100)) + 60

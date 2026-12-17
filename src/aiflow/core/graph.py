@@ -24,6 +24,7 @@ from .edge import Edge
 from .graph_utils import collapse_node, expand_node
 from .identity import Keys
 from .node import (
+    RESERVED_PORTS,
     GroupNode,
     Node,
     NodeStatus,
@@ -401,6 +402,26 @@ class Graph:
         self.nodes[node.label] = node
         node._graph = self
 
+    def add_copy(self, node: Node):
+        """:meth:`add_node` for a node the user pastes or drops next to others.
+
+        A local group factory named after its group takes the group's new name
+        when its label is taken: code defines each name once, so it would be
+        saved with the body of the other group.  This changes its hash, so
+        what restores a node uses :meth:`add_node`.
+        """
+        original_name = node.label
+        self.add_node(node)
+        if (
+            node.label != original_name
+            and isinstance(node, GroupNode)
+            and (node._factory_module, node._factory_name)
+            == ("__main__", original_name)
+        ):
+            self._name_local_factory(
+                node, inputs=node._factory_inputs, defaults=node._factory_defaults
+            )
+
     # ------------------------------------------------------------------
     # Edge management
     # ------------------------------------------------------------------
@@ -563,6 +584,9 @@ class Graph:
     ) -> "GroupNode":
         """Group selected nodes into a new :class:`GroupNode`.
 
+        The group is a local ``@group_node`` factory in ``__main__`` named
+        after it, the one its saved code loads back to.
+
         Port-naming rules
         -----------------
         * **Input boundary ports** (both cross-group edges and exposed
@@ -606,7 +630,8 @@ class Graph:
             value are exposed — ports with no explicit default, or whose
             value has been changed from the default.  When ``True`` every
             unconnected child input port is exposed, including those still
-            at their default value.
+            at their default value.  A ``PortList`` declaration never is;
+            its dynamic ports are exposed like any other port.
 
         Returns
         -------
@@ -728,14 +753,10 @@ class Graph:
                         preferred, fallback, allocated_output_names
                     )
                     output_port_map[key] = gport
-                    bp = BoundaryPort(
+                    group_node._bind_output_alias(
                         gport,
-                        edge.source,
-                        edge.sourceHandle,
-                        is_input=False,
+                        subgraph.nodes[edge.source].outputs.ports[edge.sourceHandle],
                     )
-                    group_node._output_boundaries[gport] = bp
-                    group_node.outputs.add(gport)
                     wired_internal_outputs.add(key)
                 gport = output_port_map[key]
                 rewired_edges.append(
@@ -773,29 +794,10 @@ class Graph:
                     )
                     input_port_map[key] = gport
                     source_to_gport[source_key] = gport
-                    bp = BoundaryPort(
+                    group_node._bind_input_alias(
                         gport,
-                        edge.target,
-                        edge.targetHandle,
-                        is_input=True,
+                        subgraph.nodes[edge.target].inputs.ports[edge.targetHandle],
                     )
-                    group_node._input_boundaries[gport] = bp
-                    _child_node = subgraph.nodes.get(edge.target)
-                    _child_port = (
-                        _child_node.inputs.ports.get(edge.targetHandle)
-                        if _child_node is not None
-                        else None
-                    )
-                    if _child_port is not None:
-                        group_node.inputs.add(
-                            gport,
-                            port_type=_child_port.type,
-                            default=_child_port.default,
-                            value=_child_port._value,
-                            has_explicit_default=_child_port._has_explicit_default,
-                        )
-                    else:
-                        group_node.inputs.add(gport)
                     wired_internal_inputs.add(key)
                 gport = input_port_map[key]
                 rewired_edges.append(
@@ -815,6 +817,10 @@ class Graph:
                 # Skip ports already wired via a cross-group edge.
                 if (child_name, port_name) in wired_internal_inputs:
                     continue
+                # A PortList declaration is the inner node's structure, not a
+                # value; its dynamic ports are exposed like any other port.
+                if is_port_list_port(port):
+                    continue
                 if expose_all_inputs:
                     if port._connected:
                         continue
@@ -827,19 +833,7 @@ class Graph:
                     preferred, fallback, allocated_input_names
                 )
 
-                # Copy port metadata so the group port mirrors the child.
-                group_node.inputs.add(
-                    gport,
-                    port_type=port.type,
-                    default=port.default,
-                    value=port._value,
-                    has_explicit_default=port._has_explicit_default,
-                )
-                group_node.inputs.ports[gport].ready = port.ready
-
-                bp = BoundaryPort(gport, child_name, port_name, is_input=True)
-                group_node._input_boundaries[gport] = bp
-                group_node._exposed_input_map[gport] = (child_name, port_name)
+                group_node._bind_input_alias(gport, port)
 
         # ----------------------------------------------------------
         # 6b. Expose output ports of the topologically last child node
@@ -868,40 +862,72 @@ class Graph:
                     preferred, fallback, allocated_output_names
                 )
 
-                # Copy port metadata so the group port mirrors the child.
-                group_node.outputs.add(
-                    gport,
-                    port_type=port.type,
-                    default=port.default,
-                    value=port._value,
-                    has_explicit_default=port._has_explicit_default,
-                )
-                group_node.outputs.ports[gport].ready = port.ready
-
-                bp = BoundaryPort(
-                    gport,
-                    last_child.label,
-                    port_name,
-                    is_input=False,
-                )
-                group_node._output_boundaries[gport] = bp
-                group_node._exposed_output_map[gport] = (last_child.label, port_name)
+                group_node._bind_output_alias(gport, port)
 
         # ----------------------------------------------------------
-        # 7. Rebuild self.edges cleanly (no duplicates possible)
-        # ----------------------------------------------------------
-        self.edges = remaining_edges
-        for edge in rewired_edges:
-            self.edges.append(edge)
-
-        # ----------------------------------------------------------
-        # 8. Register the GroupNode in the top-level graph
+        # 7. Register the GroupNode and rewire the boundary edges to it
         # ----------------------------------------------------------
         self.nodes[group_name] = group_node
         group_node._graph = self
         group_node.parent = None
 
+        self.edges = remaining_edges
+        for edge in rewired_edges:
+            self.add_edge(edge)
+
+        # An inner port that an outside edge fed is now fed by its parameter,
+        # as in a factory call: it holds the default it is declared with.
+        for child_name, port_name in wired_internal_inputs:
+            port = subgraph.nodes[child_name].inputs.ports[port_name]
+            port._connected = False
+            port.ready = port._has_explicit_default
+            port._value = port.default if port.ready else NotData
+
+        # ----------------------------------------------------------
+        # 8. Make it the local factory its printed code reloads to
+        # ----------------------------------------------------------
+        self._make_local_factory(group_node)
         return group_node
+
+    @staticmethod
+    def _make_local_factory(group_node: "GroupNode") -> None:
+        """Give *group_node* the identity of the ``@group_node`` factory named
+        after it that saving prints, as loading that code would: a factory in
+        ``__main__``, called with the group's unconnected input values."""
+        connected = {
+            e.targetHandle
+            for e in group_node._graph.edges
+            if e.target == group_node.label
+        }
+        Graph._name_local_factory(
+            group_node,
+            inputs={
+                name: port._value
+                for name, port in group_node.inputs.ports.items()
+                if name not in RESERVED_PORTS and name not in connected
+            },
+            defaults={
+                name: port.default
+                for name, port in group_node.inputs.ports.items()
+                if port.has_explicit_default
+            },
+        )
+
+    @staticmethod
+    def _name_local_factory(
+        group_node: "GroupNode", *, inputs: dict, defaults: dict
+    ) -> None:
+        """Make *group_node* the factory of its own label in ``__main__``, with
+        the source saving prints for it."""
+        from .graph_to_workflow import group_node_definition_code
+
+        group_node._set_factory(
+            group_node.label, "__main__", nested=False, inputs=inputs, defaults=defaults
+        )
+        # Grouping saves nothing, so it takes any value; saving refuses it.
+        group_node._set_factory_source(
+            group_node_definition_code(group_node, on_unsavable="omit")
+        )
 
     # ------------------------------------------------------------------
     # Exposed-port forwarding
@@ -1338,46 +1364,50 @@ class Graph:
             restored_labels.append(label)
 
         # ----------------------------------------------------------
-        # 5b. Fix up target port values for rewired "self" edges
-        # ----------------------------------------------------------
-        for edge in rewired:
-            if edge.sourceHandle == "self":
-                src_node = self.nodes.get(edge.source)
-                tgt_node = self.nodes.get(edge.target)
-                if src_node is not None and tgt_node is not None:
-                    tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-                    if tgt_port is not None:
-                        tgt_port._value = src_node
-                        tgt_port.ready = True
-                        tgt_port._connected = True
-
-        # ----------------------------------------------------------
-        # 6. Restore internal edges from the subgraph
-        # ----------------------------------------------------------
-        internal_edges = list(group_node.subgraph.edges)
-
-        # ----------------------------------------------------------
-        # 7. Rebuild self.edges atomically
-        # ----------------------------------------------------------
-        new_edges = EdgeCollection()
-        for e in unrelated_edges:
-            new_edges.append(e)
-        for e in rewired:
-            new_edges.append(e)
-        for e in internal_edges:
-            new_edges.append(e)
-        self.edges = new_edges
-
-        # ----------------------------------------------------------
-        # 8. Remove the GroupNode
+        # 6. Remove the GroupNode and reconnect its boundary edges to the
+        #    children, whose ports then read their source again and not what
+        #    the group forwarded
         # ----------------------------------------------------------
         del self.nodes[group_name]
+
+        self.edges = EdgeCollection()
+        for e in unrelated_edges:
+            self.edges.append(e)
+        for e in rewired:
+            source, target = self.nodes.get(e.source), self.nodes.get(e.target)
+            if (
+                source is None
+                or target is None
+                or e.targetHandle not in target.inputs.ports
+                or (
+                    e.sourceHandle != "self"
+                    and e.sourceHandle not in source.outputs.ports
+                )
+            ):
+                # The inner node or port was removed inside the group.
+                if target is not None and e.targetHandle in target.inputs.ports:
+                    self._disconnect(target.inputs.ports[e.targetHandle])
+                continue
+            self.add_edge(e)
+            port = target.inputs.ports[e.targetHandle]
+            port._source_hash = None
+            port._source_node = None
+        for e in group_node.subgraph.edges:
+            self.edges.append(e)
 
         return restored_labels
 
     # ------------------------------------------------------------------
     # Edge / Node deletion
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _disconnect(port: Port) -> None:
+        """Set an input port whose edge is gone back to its default."""
+        port.reset()
+        if port._has_explicit_default:
+            port.ready = True
+        port._connected = False
 
     def delete_edge(
         self,
@@ -1406,11 +1436,7 @@ class Graph:
                 # Reset the target input port to its default value.
                 tgt_node = self.nodes.get(removed.target)
                 if tgt_node and removed.targetHandle in tgt_node.inputs.ports:
-                    tgt_port = tgt_node.inputs.ports[removed.targetHandle]
-                    tgt_port.reset()
-                    if tgt_port._has_explicit_default:
-                        tgt_port.ready = True
-                    tgt_port._connected = False
+                    self._disconnect(tgt_node.inputs.ports[removed.targetHandle])
 
                 return
 

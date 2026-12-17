@@ -1077,6 +1077,58 @@ class GroupNode(Node):
         return len(self.subgraph.nodes)
 
     # ------------------------------------------------------------------ #
+    #  Factory identity                                                    #
+    # ------------------------------------------------------------------ #
+
+    def _set_factory(
+        self,
+        name: str,
+        module: str,
+        *,
+        nested: bool,
+        inputs: dict,
+        defaults: dict,
+    ) -> None:
+        """Make this group the call of the ``@group_node`` factory *name* in
+        *module*, called with *inputs*, whose signature declares *defaults*.
+        The hash reads the type set here."""
+        self._factory_name = name
+        self._factory_module = module
+        # A factory defined inside a function cannot be imported from its module.
+        self._factory_nested = nested
+        self._module_path = f"{module}.{name}"
+        self._factory_inputs = inputs
+        self._factory_defaults = {
+            name: default
+            for name, default in defaults.items()
+            if isinstance(default, (str, int, float, bool, type(None)))
+        }
+
+        # A factory call marks every parameter that has a default as
+        # explicitly defaulted, which forces it into the node hash.  That makes
+        # the hash depend on the factory signature rather than on the values:
+        # adding a new defaulted parameter changes the hash of every existing
+        # call, so DB entries written before the parameter existed stop
+        # matching after a reload.  Clear the flag for ports still sitting at
+        # their default so the hash covers only values that actually differ.
+        # `ready` is set independently, so value forwarding into the subgraph
+        # is unaffected.
+        for alias, port in self.inputs.ports.items():
+            if alias in RESERVED_PORTS:
+                continue
+            if port._has_explicit_default and values_equal(port._value, port.default):
+                port._has_explicit_default = False
+
+    def _set_factory_source(self, source: str | None) -> None:
+        """Record *source* as the factory's, and its version."""
+        self._factory_source = source
+        self._factory_version = (
+            "source_unavailable"
+            if source is None
+            else hashlib.sha256(source.encode()).hexdigest()[:16]
+        )
+
+    # ------------------------------------------------------------------ #
     #  Alias binding helpers                                               #
     # ------------------------------------------------------------------ #
 

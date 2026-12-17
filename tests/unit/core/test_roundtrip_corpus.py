@@ -24,6 +24,7 @@ the string ``"Node"``, which the self-edge injection in
 "higher-order" corpus member.
 """
 
+import ast
 import importlib
 import tempfile
 import unittest
@@ -34,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from aiflow.core import NotData, Workflow, get_hash
+from aiflow.core import Edge, NotData, Workflow, get_hash
 from aiflow.core.groups import GroupNode, group_node
 from aiflow.core.node import Node, as_function_node
 from aiflow.core.stdlib.utilities import And, ListOf, Not, Or
@@ -48,6 +49,7 @@ from fixtures.nodes import (
     JoinValues,
     Mul,
     MulAddGroup,
+    ScaleBy,
     ZeroDefault,
     ZeroDefaultGroup,
 )
@@ -448,6 +450,194 @@ def _wf_port_list():
     return wf
 
 
+def _wf_grouped_chain():
+    """A chain grouped from the graph's own nodes, feeding a node outside."""
+    wf = Workflow("grouped_chain")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a)
+    wf.d = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="G")
+    return wf
+
+
+def _wf_grouped_single_node():
+    """One node without edges, grouped: its outputs are exposed unconnected."""
+    wf = Workflow("grouped_single_node")
+    wf.n = Add(x=1.0, y=2.0)
+    wf.graph.group_nodes(["n"], group_name="G")
+    return wf
+
+
+def _wf_grouped_shared_input():
+    """One outside source feeding two inner ports of the same name."""
+    wf = Workflow("grouped_shared_input")
+    wf.s = Add(x=1.0)
+    wf.p = Add(x=wf.s, y=2.0)
+    wf.q = Add(x=wf.s, y=3.0)
+    wf.graph.group_nodes(["p", "q"], group_name="G")
+    return wf
+
+
+def _wf_grouped_all_inputs():
+    """Grouped with every unconnected input exposed, defaults included."""
+    wf = Workflow("grouped_all_inputs")
+    wf.a = Add(x=1.0)
+    wf.m = Mul(x=wf.a)
+    wf.graph.group_nodes(["a", "m"], group_name="G", expose_all_inputs=True)
+    return wf
+
+
+def _wf_grouped_nested():
+    """A group grouped again with another node."""
+    wf = Workflow("grouped_nested")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a, y=3.0)
+    wf.d = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="inner")
+    wf.graph.group_nodes(["inner", "d"], group_name="outer")
+    return wf
+
+
+def _wf_grouped_port_list():
+    """A node with a PortList grouped, one of its ports fed from outside."""
+    wf = Workflow("grouped_port_list")
+    wf.s = Add(x=1.0)
+    wf.k = JoinValues(items={"c": 1, "d": 2}, c=wf.s)
+    wf.graph.group_nodes(["k"], group_name="G")
+    return wf
+
+
+def _wf_grouped_port_list_fed_inside():
+    """Two grouped nodes, one feeding a PortList port of the other."""
+    wf = Workflow("grouped_port_list_fed_inside")
+    wf.j = JoinValues(items={"a": 1, "b": 2})
+    wf.k = JoinValues(items={"c": None, "d": 3}, c=wf.j)
+    wf.graph.group_nodes(["j", "k"], group_name="G")
+    return wf
+
+
+def _wf_grouped_port_lists_same_label():
+    """Two grouped nodes whose PortLists have a port of the same name."""
+    wf = Workflow("grouped_port_lists_same_label")
+    wf.j = JoinValues(items={"c": 1})
+    wf.k = JoinValues(items={"c": 2})
+    wf.graph.group_nodes(["j", "k"], group_name="G")
+    return wf
+
+
+def _wf_grouped_outputs():
+    """Two grouped nodes with outputs of the same name, each used outside."""
+    wf = Workflow("grouped_outputs")
+    wf.a = Add(x=1.0)
+    wf.m = Mul(x=wf.a, y=2.0)
+    wf.p = Add(x=wf.a)
+    wf.q = Add(x=wf.m)
+    wf.graph.group_nodes(["a", "m"], group_name="G")
+    return wf
+
+
+def _wf_grouped_node_value():
+    """A node that takes another node, outside the group, as a value."""
+    wf = Workflow("grouped_node_value")
+    wf.linear = Linear()
+    wf.e = Evaluate(calculator=wf.linear, x_values=[1.0, 2.0])
+    wf.graph.group_nodes(["e"], group_name="G")
+    return wf
+
+
+def _wf_grouped_reserved_port():
+    """A node whose reserved port is set."""
+    wf = Workflow("grouped_reserved_port")
+    wf.a = Add(x=1.0, store=True)
+    wf.graph.group_nodes(["a"], group_name="G")
+    return wf
+
+
+def _wf_grouped_file_node():
+    """A grouped node that is defined in the workflow file."""
+    wf = _wf_from_code(_FILE_NODE)()
+    wf.graph.group_nodes([next(iter(wf.graph.nodes))], group_name="G")
+    return wf
+
+
+def _wf_grouped_factory_group():
+    """A group of an imported factory inside a group of the graph's nodes."""
+    wf = Workflow("grouped_factory_group")
+    wf.g = AddGroup(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.g)
+    wf.graph.group_nodes(["g", "m"], group_name="G")
+    return wf
+
+
+def _wf_grouped_copy():
+    """A group and an edited copy of it in the same graph."""
+    wf = Workflow("grouped_copy")
+    wf.s = Add(x=3.0)
+    wf.a = Add(x=wf.s)
+    wf.m = Mul(x=wf.a)
+    group = wf.graph.group_nodes(["a", "m"], group_name="G")
+    copy = group.copy()
+    wf.graph.add_copy(copy)
+    wf.graph.add_edge(Edge("s", "result", copy.label, "x"))
+    copy.subgraph.nodes["m"].inputs["y"].value = 10.0
+    return wf
+
+
+def _wf_grouped_required_inputs():
+    """Inputs without a default, one fed from outside and one set."""
+    wf = Workflow("grouped_required_inputs")
+    wf.s = Add(x=1.0)
+    wf.k = ScaleBy(x=wf.s, factor=3.0)
+    wf.graph.group_nodes(["k"], group_name="G")
+    return wf
+
+
+def _wf_grouped_container_defaults():
+    """Exposed inputs whose defaults are lists, dicts and tuples."""
+    wf = Workflow("grouped_container_defaults")
+    wf.k = ContainerDefaults(items=[1, 2])
+    wf.graph.group_nodes(["k"], group_name="G", expose_all_inputs=True)
+    return wf
+
+
+def _wf_list_group():
+    """A group made by assigning a list of the workflow's nodes."""
+    wf = Workflow("list_group")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.m = Mul(x=wf.a)
+    wf.d = Add(x=wf.m)
+    wf.g = [wf.a, wf.m]
+    return wf
+
+
+_FILE_GROUP_GROUPED_INSIDE = """
+from aiflow.core import Workflow, group_node
+from fixtures.nodes import Add, Mul
+
+
+@group_node("result")
+def Chain(x: float = 1.0):
+    wf = Workflow("inner")
+    wf.a = Add(x=x)
+    wf.b = Mul(x=wf.a, y=2.0)
+    wf.c = Add(x=wf.b, y=3.0)
+    wf.d = Mul(x=wf.c, y=4.0)
+    return wf.d
+
+
+wf = Workflow("grouped_inside_group")
+wf.g = Chain(x=5.0)
+wf.z = Add(x=wf.g)
+"""
+
+
+def _wf_grouped_inside_group():
+    """Nodes grouped in the subgraph of a group factory."""
+    wf = _wf_from_code(_FILE_GROUP_GROUPED_INSIDE)()
+    wf.g.subgraph.group_nodes(["b", "c"], group_name="H")
+    return wf
+
+
 _FILE_NODE = """
 from aiflow.core import Workflow, as_function_node
 
@@ -631,10 +821,28 @@ CORPUS = {
     "group_value_np_int64": _wf_group_value(np.int64(3)),
     "group_value_path": _wf_group_value(Path("data") / "input.txt"),
     "group_value_tuple": _wf_group_value((1, 2.5)),
+    "grouped_all_inputs": _wf_grouped_all_inputs,
+    "grouped_chain": _wf_grouped_chain,
+    "grouped_container_defaults": _wf_grouped_container_defaults,
+    "grouped_copy": _wf_grouped_copy,
+    "grouped_factory_group": _wf_grouped_factory_group,
+    "grouped_file_node": _wf_grouped_file_node,
+    "grouped_inside_group": _wf_grouped_inside_group,
+    "grouped_nested": _wf_grouped_nested,
+    "grouped_node_value": _wf_grouped_node_value,
+    "grouped_outputs": _wf_grouped_outputs,
+    "grouped_port_list": _wf_grouped_port_list,
+    "grouped_port_list_fed_inside": _wf_grouped_port_list_fed_inside,
+    "grouped_port_lists_same_label": _wf_grouped_port_lists_same_label,
+    "grouped_reserved_port": _wf_grouped_reserved_port,
+    "grouped_required_inputs": _wf_grouped_required_inputs,
+    "grouped_shared_input": _wf_grouped_shared_input,
+    "grouped_single_node": _wf_grouped_single_node,
     "higher_order": _wf_higher_order,
     "isolate": _wf_isolate,
     "keyword_input_labels": _wf_keyword_input_labels,
     "keyword_labels": _wf_keyword_labels,
+    "list_group": _wf_list_group,
     "multi_out_group": _wf_multi_output_group,
     "multi_output_collection_labels": _wf_multi_output_collection_labels,
     "multi_output_keyword_labels": _wf_multi_output_keyword_labels,
@@ -709,6 +917,35 @@ def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     assert not _differences(_results(wf2), original)
 
 
+@pytest.mark.parametrize("name", ["grouped_chain", "grouped_nested", "list_group"])
+def test_a_canvas_group_is_the_local_factory_named_after_it(name, tmp_path):
+    """Also its source, which the round-trip test leaves out, since a factory written
+    by hand is printed differently; a group made from a graph's own nodes has
+    the printed one from the start.  Compared without the definitions and
+    imports it takes along."""
+
+    def definitions(body, prefix=""):
+        found = {}
+        for label, entry in body["nodes"].items():
+            if "subgraph" in entry:
+                assert entry["type"] == f"__main__.{label}"
+                assert entry["factory_name"] == label
+                assert entry["factory_module"] == "__main__"
+                assert not entry["factory_nested"]
+                (definition,) = (
+                    statement
+                    for statement in ast.parse(entry["factory_source"]).body
+                    if getattr(statement, "name", None) == label
+                )
+                found[prefix + label] = ast.dump(definition)
+                found |= definitions(entry["subgraph"], f"{prefix}{label}/")
+        return found
+
+    wf = CORPUS[name]()
+    reloaded = Workflow.load(wf.save(tmp_path, format="code"))
+    assert definitions(wf.graph.to_dict()) == definitions(reloaded.graph.to_dict())
+
+
 def test_every_expected_failure_names_a_corpus_entry_and_format():
     """A mark left behind for a renamed or removed entry would never run."""
     assert set(_EXPECTED_FAILURES) <= {(n, f) for n in CORPUS for f in FORMATS}
@@ -774,9 +1011,9 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
     parameter started hashing differently, so DB entry 226 stopped matching
     after a workflow save+reload.
 
-    The fix lives in ``core/groups.py`` ``WorkflowGroupFactory.__call__``: after
-    ``_clear_sentinels``, clear ``_has_explicit_default`` on any boundary port
-    whose value still equals its default.  Call syntax is deliberately not part
+    ``GroupNode._set_factory`` (``core/node.py``) keeps the rule: it clears
+    ``_has_explicit_default`` on any boundary port whose value still equals its
+    default.  Call syntax is deliberately not part
     of the rule — ``AddGroup()`` and ``AddGroup(x=0.0)`` compute the same thing
     and must hash the same (see ``test_group_hashing.py``).
     """
@@ -811,8 +1048,7 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
         self.assertFalse(
             getattr(port_z, "_has_explicit_default", True),
             "Port 'z' is at its factory default; _has_explicit_default must be "
-            "False so it is excluded from the hash.  This is the groups.py fix "
-            "for the schema-evolution hash bug.",
+            "False so it is excluded from the hash.",
         )
 
     def test_default_valued_port_excluded_from_hash(self):
