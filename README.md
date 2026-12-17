@@ -53,7 +53,8 @@ databases), `discovery` (node discovery with sim-atlas), `gui` (which includes
 Nodes beyond aiflow's standard library (`aiflow.core.stdlib`) come from node
 libraries: Python packages of nodes, installed on their own.  A library that
 registers itself with an entry point in the `aiflow.node_libraries` group,
-naming its package, is found as soon as it is installed:
+naming its package or subpackage, as aiflow does for its standard library, is
+found as soon as it is installed:
 
 ```toml
 # the node library's pyproject.toml

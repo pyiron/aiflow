@@ -99,10 +99,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A node library registers itself with an entry point in
   `aiflow.node_libraries` that names its package** (`my_nodes = "my_nodes"`
   in the `[project.entry-points."aiflow.node_libraries"]` table of its
-  `pyproject.toml`).  aiflow locates the package without importing it and
-  reads no description from it; an entry point of the old form
-  (`my_nodes.plugin:library`) still finds the package `my_nodes`, but what
-  it names is never loaded.
+  `pyproject.toml`).  The library is exactly the package named, with its
+  subpackages: `my_nodes.sub` is the library `my_nodes.sub`, not `my_nodes`.
+  aiflow locates the package without importing it and reads no description
+  from it.  An entry point of the old form (`my_nodes.plugin:library`) no
+  longer finds `my_nodes`; `NodeDiscovery.problems()` reports it.
 - **`allow_remote_source_exec` is removed, and aiflow no longer runs a
   server's node source in place.**  A sim-atlas node that is not installed
   shows its install hint (`pip install …` / `conda install …`, from the
@@ -738,6 +739,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **The nodes of aiflow's standard library are listed and found like those of
+  any node library**: in the GUI's node tree, in node search and in the
+  assistant's `NODE_INDEX.md`.  aiflow registers `aiflow.core.stdlib` under
+  `aiflow.node_libraries`.  Reinstall aiflow to get the new entry point, also
+  an editable install (`pip install -e .`).
 - **Renaming a node class or port touches only its references** (#42, #89).
   `rename_node_type` no longer renames a class of the same name imported from
   another module, keeps an import alias (`as`) at the call sites, splits an

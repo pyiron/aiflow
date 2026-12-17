@@ -7,9 +7,9 @@ folder found so far.  A library may therefore be broken, slow to import or have
 side effects, and still be found.
 
 Installed plugins register under :data:`ENTRY_POINT_GROUP`.  The entry point's
-value names the package (``my_nodes = "my_nodes"``); of a ``module:attr`` value
-only the top-level package of the module part counts.  The entry point is never
-loaded.
+value names the package or subpackage that is the library
+(``my_nodes = "my_nodes"``).  aiflow registers its own standard library this
+way.  The entry point is never loaded.
 
 Which files of a library are node modules, and what they are imported as, is
 decided by :func:`is_node_module` alone (see :func:`node_modules`).
@@ -35,7 +35,7 @@ __all__ = [
 ]
 
 #: Entry-point group under which node libraries register; the value names a
-#: package.
+#: package or subpackage.
 ENTRY_POINT_GROUP = "aiflow.node_libraries"
 
 #: Folder names below a library that never hold node modules.
@@ -95,7 +95,7 @@ def plugin_packages() -> tuple[list[str], list[str]]:
     problems: list[str] = []
     for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
         try:
-            package = ep.module.partition(".")[0]
+            package = ep.module
         except Exception as exc:
             problems.append(
                 f"plugin {ep.name!r}: cannot read entry point {ep.value!r}: {exc}"

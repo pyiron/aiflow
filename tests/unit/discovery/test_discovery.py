@@ -34,8 +34,9 @@ from dataclasses import replace
 import pytest
 
 import aiflow
-from aiflow.core import settings
+from aiflow.core import settings, stdlib
 from aiflow.discovery import (
+    ENTRY_POINT_GROUP,
     DiscoveryConfig,
     NodeDiscovery,
     NodeEntry,
@@ -157,10 +158,9 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
     site, register_node_libraries
 ):
     plugin, plugin_root = site()
-    old_form, old_form_root = site({"plugin.py": "library = None"})
     configured, configured_root = site()
     custom, custom_root = site()
-    register_node_libraries(plugin, f"{old_form}.plugin:library", custom, plugin)
+    register_node_libraries(plugin, custom, plugin)
     config = DiscoveryConfig(
         libraries=(configured, plugin, f"{configured}"), custom_nodes=custom
     )
@@ -169,22 +169,64 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
 
     assert libraries == [
         NodeLibrary(plugin, plugin_root, "plugin", writable=False),
-        NodeLibrary(old_form, old_form_root, "plugin", writable=False),
         NodeLibrary(custom, custom_root, "custom", writable=True),
         NodeLibrary(configured, configured_root, "configured", writable=False),
     ]
 
 
-def test_a_configured_subpackage_is_a_library_of_its_own(site, register_node_libraries):
-    register_node_libraries()
-    name, root = site({"sub/__init__.py": "", "sub/ops.py": ""})
+@pytest.mark.parametrize("origin", ["plugin", "configured"])
+def test_a_named_subpackage_is_a_library_of_its_own(
+    site, register_node_libraries, origin
+):
+    """The library is the package named and what is below it, not its parents."""
+    name, root = site(
+        {
+            "other.py": "",
+            "sub/__init__.py": "",
+            "sub/ops.py": "",
+            "sub/deeper/__init__.py": "",
+            "sub/deeper/ops.py": "",
+        }
+    )
+    named = f"{name}.sub"
+    register_node_libraries(*[named] if origin == "plugin" else [])
+    config = DiscoveryConfig(libraries=(named,) if origin == "configured" else ())
 
-    discovery = NodeDiscovery(DiscoveryConfig(libraries=(f"{name}.sub",)))
+    discovery = NodeDiscovery(config)
 
-    assert discovery.libraries() == [
-        NodeLibrary(f"{name}.sub", root / "sub", "configured")
-    ]
-    assert discovery.modules(f"{name}.sub") == [f"{name}.sub.ops"]
+    assert discovery.libraries() == [NodeLibrary(named, root / "sub", origin)]
+    assert discovery.modules(named) == [f"{named}.deeper.ops", f"{named}.ops"]
+
+
+@needs_index
+def test_every_stdlib_node_is_listed_and_found_once_aiflow_is_installed(
+    register_node_libraries,
+):
+    """With the entry points of this checkout's ``pyproject.toml``: an install
+    made before they changed still has the old ones."""
+    pyproject = pathlib.Path(__file__).parents[3] / "pyproject.toml"
+    entry_points = tomllib.loads(pyproject.read_text())["project"]["entry-points"]
+    register_node_libraries(*entry_points.get(ENTRY_POINT_GROUP, {}).values())
+    discovery = NodeDiscovery(DiscoveryConfig())
+    exported = {f"{getattr(stdlib, n).__module__}.{n}" for n in stdlib.__all__}
+
+    listed = {
+        entry.import_path
+        for library in discovery.libraries()
+        for module in discovery.modules(library.name)
+        for entry in discovery.nodes(module)
+        if entry.kind != "error"
+    }
+    found = {
+        entry.import_path
+        for entry in discovery.search(stdlib.__name__, mode="contains", limit=500)
+        if entry.installed
+    }
+
+    # Every stdlib node, and nothing else of aiflow.
+    assert exported <= listed
+    assert exported <= found
+    assert all(path.startswith(stdlib.__name__ + ".") for path in listed)
 
 
 @needs_index
@@ -384,12 +426,12 @@ def test_search_finds_installed_nodes_in_every_library(
     "plugin, configured, custom_nodes, library",
     [
         ("{name}", "", "", "{name}"),
-        ("{name}.plugin:library", "", "", "{name}"),
+        ("{name}.sub", "", "", "{name}.sub"),
         ("", "{name}", "", "{name}"),
         ("", "{name}.sub", "", "{name}.sub"),
         ("", "", "{name}", "{name}"),
     ],
-    ids=["plugin", "plugin-module-attr", "configured", "configured-sub", "custom"],
+    ids=["plugin", "plugin-sub", "configured", "configured-sub", "custom"],
 )
 def test_finding_a_library_runs_none_of_its_code(
     site, register_node_libraries, tmp_path, plugin, configured, custom_nodes, library
@@ -419,6 +461,8 @@ def test_finding_a_library_runs_none_of_its_code(
     "plugin, configured",
     [
         ("missing_package_for_aiflow_tests", ""),
+        ("json.decoder", ""),  # a module, not a package
+        ("json.decoder:JSONDecoder", ""),  # the package is not guessed from it
         ("", "missing_module_for_aiflow_tests"),
         ("", "json.decoder"),  # a module, not a package
         ("", "not-a-module-name"),
@@ -433,7 +477,7 @@ def test_a_library_that_cannot_be_found_is_a_problem_not_an_error(
 
     assert [library.name for library in discovery.libraries()] == [good]
     (problem,) = discovery.problems()
-    assert (plugin or configured) in problem
+    assert (plugin or configured).partition(":")[0] in problem
 
 
 @needs_index

@@ -129,6 +129,10 @@ dev = [
 claude = "aiflow.ai.harnesses.claude:ClaudeHarness"
 deepagents = "aiflow.ai.harnesses.deepagents:DeepAgentsHarness"
 
+# aiflow's standard library, found like any other node library.
+[project.entry-points."aiflow.node_libraries"]
+aiflow-stdlib = "aiflow.core.stdlib"
+
 # aiflow's own sim-atlas parser: turns aiflow nodes into sim-atlas records.
 [project.entry-points."sim_atlas_toolkit.parsers"]
 aiflow = "aiflow.discovery.parser:AiflowParser"
