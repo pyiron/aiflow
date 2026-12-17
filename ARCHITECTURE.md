@@ -94,9 +94,10 @@ sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
 
 - **Libraries**: one `NodeDiscovery` (per process: `get_discovery()`) answers which
   node libraries and nodes exist. Libraries are installed plugins (entry point group
-  `aiflow.node_libraries`, naming a package), plus module names and sim-atlas servers
-  listed in the `discovery` section of the config file, and the writable
-  `custom_nodes` package. That section is the only place libraries, servers and
+  `aiflow.node_libraries`, naming a package or subpackage; aiflow registers its own
+  `aiflow.core.stdlib` this way), plus module names and sim-atlas servers listed in
+  the `discovery` section of the config file, and the writable `custom_nodes`
+  package. That section is the only place libraries, servers and
   `custom_nodes` are configured. A library is located with `find_spec` and never imported to
   be found. Node source is written only into the `custom_nodes` package.
 - **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
@@ -257,7 +258,9 @@ command line).
   `ForkExecutor` thread caps) reads `sys.modules` only and never imports a
   library; tests: `tests/unit/core/test_cancellation.py`.
 - Node libraries: plugin entry point, configured module names, `custom_nodes` →
-  `NodeDiscovery.libraries()`. Rule: finding a library runs none of its code;
+  `NodeDiscovery.libraries()`. Rules: finding a library runs none of its code; a
+  library is exactly the package named, with its subpackages (`plugin_packages`,
+  `locate`); aiflow's stdlib is one of them, registered in `pyproject.toml`;
   tests: `tests/unit/discovery/test_discovery.py`.
 - sim-atlas servers: search over HTTP → `NodeDiscovery.search`. Rule: an unreachable
   or malformed server degrades to `problems()`; tests: `tests/unit/discovery/`.

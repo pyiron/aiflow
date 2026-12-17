@@ -60,8 +60,8 @@ define yourself, and from node libraries: Python packages of nodes, installed
 on their own.  aiflow finds an installed node library in one of two ways:
 
 - **It registers itself.**  A library with an entry point in the
-  `aiflow.node_libraries` group, naming its package, is found as soon as it is
-  installed:
+  `aiflow.node_libraries` group, naming its package or subpackage, as aiflow
+  does for its standard library, is found as soon as it is installed:
 
   ```toml
   # the node library's pyproject.toml

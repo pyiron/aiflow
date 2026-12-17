@@ -161,7 +161,7 @@ def register_node_libraries(monkeypatch):
     Entry points of every other group are left as installed.
 
     ``register_node_libraries(*plugins)`` registers *plugins*, each an entry
-    point's value (``"my_nodes"``, ``"my_nodes.plugin:library"``), under the
+    point's value (``"my_nodes"``, ``"my_nodes.sub"``), under the
     ``aiflow.node_libraries`` entry point.
     """
     import importlib.metadata
