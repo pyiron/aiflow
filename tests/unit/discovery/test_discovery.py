@@ -462,6 +462,7 @@ def test_finding_a_library_runs_none_of_its_code(
     [
         ("missing_package_for_aiflow_tests", ""),
         ("json.decoder", ""),  # a module, not a package
+        ("json.decoder:JSONDecoder", ""),  # the package is not guessed from it
         ("", "missing_module_for_aiflow_tests"),
         ("", "json.decoder"),  # a module, not a package
         ("", "not-a-module-name"),
@@ -476,7 +477,7 @@ def test_a_library_that_cannot_be_found_is_a_problem_not_an_error(
 
     assert [library.name for library in discovery.libraries()] == [good]
     (problem,) = discovery.problems()
-    assert (plugin or configured) in problem
+    assert (plugin or configured).partition(":")[0] in problem
 
 
 @needs_index
