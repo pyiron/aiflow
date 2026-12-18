@@ -29,12 +29,19 @@ Execution
     wf.run(executor=pool)               independent nodes in parallel
     wf.run(store_all=True)              store every node's outputs
     wf.run(store=FileStore("results"))  look up and store results there
+
+Drawing
+-------
+    wf.draw()                           write <name>.png to the current folder
+    wf.draw("graph.svg")                or to this file (.svg or .png)
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
+import os
+from pathlib import Path
+from typing import Any, Literal
 
 from .graph import Edge, Graph
 from .node import GroupNode, Node, Port, _is_plain_node_type
@@ -507,6 +514,31 @@ class Workflow:
             super(Workflow, new_wf).__setattr__(label, node)
             node._workflow = new_wf
         return new_wf
+
+    def draw(
+        self,
+        path: str | os.PathLike | None = None,
+        *,
+        detail: Literal["names", "connected", "full"] = "connected",
+        expand_groups: bool = False,
+    ) -> Path:
+        """Draw the workflow into an image file and return the file's path.
+
+        Nothing is displayed.  Needs the Graphviz program ``dot``.
+
+        Parameters
+        ----------
+        path :
+            The file, ``.svg`` or ``.png``; a relative path is taken from the
+            current directory (the notebook's folder in Jupyter).  Default:
+            ``<workflow name>.png`` there.
+        detail : {"names", "connected", "full"}
+            What a node shows besides its name and type: nothing, the ports
+            with an edge (default), or every port and the input values.
+        expand_groups :
+            Draw the nodes inside each group instead of one box.
+        """
+        return self._graph.draw(path, detail=detail, expand_groups=expand_groups)
 
     # ================================================================== #
     #  Persistence                                                         #

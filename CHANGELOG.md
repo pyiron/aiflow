@@ -530,6 +530,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **`Workflow.draw()` and `Graph.draw()` draw the graph with Graphviz into an
+  image file and return its path.**  `wf.draw()` writes `<name>.png` (200 dpi)
+  into the current directory, a notebook's own folder in Jupyter;
+  `wf.draw("graph.svg")` picks the file and type (`.svg` or `.png`).  Nothing
+  is displayed.  `detail` picks what a node shows besides its name and
+  type: nothing (`"names"`), the ports with an edge (`"connected"`, default) or
+  every port and the input values (`"full"`); `expand_groups=True` draws the
+  nodes inside each group.  Groups are amber, an edge that passes a node itself
+  (a sweep template) is dashed.  It runs the `dot` program and adds no Python
+  dependency; without Graphviz it raises `RuntimeError` with an install hint.
+- **The GUI's SVG and PNG buttons draw the workflow** with `Workflow.draw()`
+  into `<workflow name>.svg` or `.png` in the kernel's working directory, the
+  same file `wf.draw("<name>.png")` writes; the log shows the path.
 - **The Deep Agents harness suggests the models its OpenAI-compatible
   endpoint lists.**  The GUI asks `/models` (5 s, no retries) with the stored
   `OPENAI_API_KEY`; without a key or an answer it suggests the default

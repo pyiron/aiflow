@@ -71,6 +71,22 @@ graph.save_as_code("my_workflow.py")
 graph = Graph.load_from_code("my_workflow.py")
 ```
 
+## Drawing
+
+`draw()` draws a graph or workflow with Graphviz (the `dot` program must be
+installed) into an image file and returns the file's path.  A relative path is
+taken from the current directory, a notebook's own folder in Jupyter:
+
+```{.python notest}
+wf.draw()                                  # <name>.png, ports with an edge
+wf.draw("graph.svg", detail="full")        # every port and the input values
+wf.draw("graph.png", expand_groups=True)   # the nodes inside each group
+```
+
+`detail="names"` shows only each node's name and type.  The GUI's SVG and PNG
+buttons call `draw()` too, writing `<workflow name>.svg` or `.png` in the same
+directory.
+
 ## See Also
 
 - [Grouping](grouping.md) - Organizing nodes into groups
