@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **`Workflow(name)` and `Graph(label)` raise `TypeError` for a name that is not
+  a string**, such as `Workflow(my_group)` for `Workflow("my_group")`, which
+  used to fail only when the workflow was saved or indexed.
 - **Groups made with the GUI's Group command or by assigning a list to a
   `Workflow` are now local `@group_node` factories** named after the group
   (`Graph.group_nodes`), exactly the group their saved code loads back to.

@@ -7,7 +7,23 @@ including port mapping, edge rewiring, and recursive grouping behavior.
 
 import unittest
 
-from aiflow.core import Edge, Graph, GroupNode, Node
+import pytest
+
+from aiflow.core import Edge, Graph, GroupNode, Node, Workflow, group_node
+
+
+@group_node("out")
+def a_group(x=1):
+    wf = Workflow("a_group")
+    wf.n = Node("n")
+    return wf.n
+
+
+@pytest.mark.parametrize("make", [Graph, Workflow])
+@pytest.mark.parametrize("label", [a_group, None, 1, b"name"], ids=repr)
+def test_a_graph_label_must_be_a_string(make, label):
+    with pytest.raises(TypeError, match=f"label.*{type(label).__name__}"):
+        make(label)
 
 
 class TestGraphGrouping(unittest.TestCase):
