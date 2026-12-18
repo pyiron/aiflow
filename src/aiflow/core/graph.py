@@ -11,8 +11,10 @@ import concurrent.futures
 import contextlib
 import json
 import logging
+import os
 from dataclasses import dataclass
-from typing import Any, Union
+from pathlib import Path
+from typing import Any, Literal, Union
 
 from ._html import html_table
 
@@ -20,6 +22,7 @@ from ._html import html_table
 # can raise it without importing the graph machinery.  Everything already
 # imports it from here.
 from .cancellation import GraphCancelled, current_cancel, publish_cancel
+from .draw import draw
 from .edge import Edge
 from .graph_utils import collapse_node, expand_node
 from .identity import Keys
@@ -3071,6 +3074,25 @@ class Graph:
         new = reconstruct_graph(state)
         memo[id(self)] = new
         return new
+
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
+
+    def draw(
+        self,
+        path: str | os.PathLike | None = None,
+        *,
+        detail: Literal["names", "connected", "full"] = "connected",
+        expand_groups: bool = False,
+    ) -> Path:
+        """Draw the graph with Graphviz into an image file; return its path.
+
+        See :func:`aiflow.core.draw.draw` for the arguments; *path* is the
+        ``.svg`` or ``.png`` file, by default ``<label>.png`` in the current
+        directory.
+        """
+        return draw(self, path, detail=detail, expand_groups=expand_groups)
 
     # ------------------------------------------------------------------
     # Persistence

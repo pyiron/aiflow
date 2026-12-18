@@ -3568,6 +3568,8 @@ class PyironFlowWidget:
                 self._cmd_load_workflow(payload)
             elif command == "clearFlow":
                 self._cmd_clear_flow()
+            elif command == "drawWorkflow":
+                self._cmd_draw_workflow(payload)
             elif command == "saveWorkflowName":
                 self.graph.label = payload
                 self._add_log_entry("info", f"Workflow renamed to '{payload}'")
@@ -6642,6 +6644,25 @@ class PyironFlowWidget:
             )
         except Exception as exc:
             self._add_log_entry("error", f"migrate: {exc}")
+
+    def _cmd_draw_workflow(self, fmt: str) -> pathlib.Path | None:
+        """The GUI's SVG/PNG buttons: ``Graph.draw`` into ``<name>.<fmt>``.
+
+        The file goes to the kernel's working directory, the notebook's
+        folder, exactly as ``wf.draw("<name>.<fmt>")`` in a cell writes it.
+        """
+        fmt = fmt.strip().lower()
+        try:
+            if fmt not in ("svg", "png"):
+                raise ValueError(f"unknown image format {fmt!r}")
+            # Only a file name: the picture never leaves the working directory.
+            name = pathlib.Path(str(self.graph.label)).name or "workflow"
+            target = self.graph.draw(f"{name}.{fmt}")
+        except Exception as e:
+            self._add_log_entry("error", f"Drawing the workflow failed: {e}")
+            return None
+        self._add_log_entry("info", f"Drew the workflow to {target}")
+        return target
 
     def _cmd_clear_flow(self):
         self.graph = Graph(

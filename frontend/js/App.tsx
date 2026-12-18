@@ -2372,6 +2372,13 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
+  // The SVG/PNG buttons: the kernel draws the workflow with Workflow.draw()
+  // into <workflow name>.<format> in its working directory.
+  const drawWorkflow = useCallback(
+    (format: "svg" | "png") => sendCommand("drawWorkflow", format),
+    [sendCommand],
+  );
+
   const saveRootLabel = useMemo(() => {
     const current = appState.saveRoot ?? "";
     const match = (appState.roots ?? []).find((r) => r.path === current);
@@ -3293,6 +3300,18 @@ function AppInner({ model, dbg }: AppProps) {
                   >
                     <GroupIcon />
                   </ControlButton>
+                  {(["svg", "png"] as const).map((format) => (
+                    <ControlButton
+                      key={format}
+                      onClick={() => drawWorkflow(format)}
+                      title={`Draw the workflow as <name>.${format} in the working directory`}
+                      className="pf-labeled-control"
+                    >
+                      <span style={{ fontSize: "10px", fontWeight: 700 }}>
+                        {format.toUpperCase()}
+                      </span>
+                    </ControlButton>
+                  ))}
                   <ControlButton
                     onClick={
                       storage.connected
