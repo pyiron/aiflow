@@ -507,6 +507,8 @@ class NodeStatus:
     #: Queued, but the run was stopped before this node started.  Distinct from
     #: FAILED: nothing went wrong, the user simply asked the run to end.
     CANCELLED = "Cancelled"
+    #: An interactive node has asked the user and is waiting for the answer.
+    WAITING_FOR_INPUT = "WaitingForInput"
 
 
 @dataclass
@@ -558,6 +560,12 @@ class Node:
     node_type: str
     _original_func: Callable[..., Any]
     _isolate_default: bool
+    #: False for a node whose outputs are not a function of its inputs (it
+    #: asks the user, reads a sensor).  Set by ``as_function_node(deterministic=)``;
+    #: see :func:`aiflow.core.identity.is_deterministic`.
+    _deterministic: bool = True
+    #: True for a node that asks the user: it runs on the run's own thread.
+    _interactive: bool = False
     _is_inp_dataclass_node: bool
     _original_dataclass: type
 
@@ -1165,6 +1173,7 @@ class GroupNode(Node):
             port_type=child_port.type,
             default=child_port.default,
             has_explicit_default=child_port.has_explicit_default,
+            widget=child_port.widget,
         )
         p = self.inputs.ports[alias]
         p._value = child_port._value  # direct assignment — None preserved
@@ -1970,6 +1979,8 @@ class FunctionNode(Node):
         """Evaluate the wrapped function and distribute results to output ports."""
         import inspect
 
+        for port in self.inputs.ports.values():
+            port.check_widget()
         func_params = set(inspect.signature(self.func).parameters)
         inputs, external_executor = self._call_inputs()
 
@@ -2265,7 +2276,13 @@ def _reconstruct_dataclass_output_node(
 # ---------------------------------------------------------------------------
 
 
-def as_function_node(output_label=None, *, isolate: bool = False):
+def as_function_node(
+    output_label=None,
+    *,
+    isolate: bool = False,
+    deterministic: bool = True,
+    interactive: bool = False,
+):
     """Decorator that converts a function into a :class:`FunctionNode` class.
 
     Can be used with or without arguments::
@@ -2290,7 +2307,19 @@ def as_function_node(output_label=None, *, isolate: bool = False):
         it is sent back from a child process, so a node returning a widget, an
         open file or a loaded calculator must leave this off.  Users can flip it
         per node from the node's toolbar menu.
+    deterministic:
+        ``False`` for a node whose outputs are not a function of its inputs: it
+        asks the user, reads a sensor or the clock.  Such a node always runs,
+        is never restored from or saved to a store, and the nodes downstream of
+        it are keyed by the values it returned instead of by the node (see
+        :class:`aiflow.core.identity.Keys`).  A node that draws from a seeded
+        generator is deterministic.
+    interactive:
+        ``True`` for a node that asks the user (it implies
+        ``deterministic=False``).  It runs on the thread of the run, never on
+        an executor, because the answer comes from the run's host.
     """
+    deterministic = deterministic and not interactive
 
     def actual_decorator(func):
         inferred: list[str] | str | None = None
@@ -2452,6 +2481,8 @@ def as_function_node(output_label=None, *, isolate: bool = False):
         # What the node author declared, so code generation can tell a
         # user's toggle apart from the library's own default.
         FunctionNodeClass._isolate_default = isolate
+        FunctionNodeClass._deterministic = deterministic
+        FunctionNodeClass._interactive = interactive
         return FunctionNodeClass
 
     if callable(output_label):

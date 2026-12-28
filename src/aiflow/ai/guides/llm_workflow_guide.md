@@ -43,6 +43,7 @@ your own:
 | `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
 | `aiflow.core.stdlib.utilities` | values and lists: `Value`, `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `DictOf`, `Range`, `Linspace`, `Zip`, `Product`, `Len`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `Print`; conditions: `Equal`, `Less`, `Greater`, `And`, `Or`, `Not` |
 | `aiflow.core.stdlib.files` | `ReadText`, `WriteText`, `ReadJSON`, `WriteJSON` |
+| `aiflow.core.stdlib.inputs` | values from the user: set on the canvas `IntSlider`, `FloatSlider`, `ComboBox`, `Checkbox`, `TextInput`; asked while the workflow runs `Confirm`, `ChooseFrom`, `AskNumber`, `AskText` |
 
 None of them needs anything beyond `core`, and none uses pandas; the cluster
 executors need a cluster to submit to.  For a DataFrame, use a node library's

@@ -122,11 +122,15 @@ def format_literal(value) -> str:
 
 def _decorator_line(node: Node) -> str:
     """The ``@as_function_node`` line that gives *node* its output labels and
-    its class's ``isolate`` switch."""
+    its class's ``isolate``, ``deterministic`` and ``interactive`` switches."""
     labels = list(node.outputs.ports)
     args = repr(labels[0] if len(labels) == 1 else labels)
     if getattr(type(node), "_isolate_default", False):
         args += ", isolate=True"
+    if getattr(type(node), "_interactive", False):
+        args += ", interactive=True"
+    elif not getattr(type(node), "_deterministic", True):
+        args += ", deterministic=False"
     return f"@as_function_node({args})"
 
 

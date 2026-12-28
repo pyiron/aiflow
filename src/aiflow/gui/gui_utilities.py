@@ -56,6 +56,10 @@ class GuiData:
     # Parallel to target_labels: the PortList parent a row belongs to, or None
     # for an ordinary static port.  Drives the ✕ / rename affordances.
     target_portlist: list = field(default_factory=list)
+    # Parallel to target_labels: the control the port is drawn as (a slider, a
+    # choice, ...) as JSON, with the limits it names already read from the
+    # node's other ports, or None for an ordinary editor.
+    target_widgets: list = field(default_factory=list)
     # Ordered PortList declaration names on this node — drives the "+" button.
     portlist_names: list = field(default_factory=list)
     # Execution state of the last run (a aiflow.core.node.NodeStatus value).  Carried
@@ -344,6 +348,10 @@ def gui_data(
         reserved_ports_active=reserved_ports_active,
         isolate=bool(getattr(node, "isolate", False)),
         target_portlist=[getattr(p, "_portlist_parent", None) for _, p in visible],
+        target_widgets=[
+            None if (w := p.resolved_widget()) is None else w.to_dict()
+            for _, p in visible
+        ],
         portlist_names=[
             name for name, port in node.inputs.ports.items() if is_port_list_port(port)
         ],

@@ -35,6 +35,7 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 from ._html import html_table
+from .widgets import Widget
 
 if TYPE_CHECKING:
     from .node import Node
@@ -538,6 +539,28 @@ def is_union(tp: Any) -> bool:
     return typing.get_origin(tp) in (typing.Union, types.UnionType)
 
 
+def split_widget(port_type: Any) -> tuple[Any, Widget | None]:
+    """*port_type* without ``Annotated``, and the widget it declared.
+
+    ``Annotated[float, Slider(0, 1)]``, ``Optional[Annotated[...]]`` and
+    ``Annotated[...] | None`` give ``float`` (resp. ``Optional[float]``) and the
+    ``Slider``: the port's type is what it was without the widget.
+    """
+    if typing.get_origin(port_type) is typing.Annotated:
+        base, *metadata = typing.get_args(port_type)
+        inner, inner_widget = split_widget(base)
+        declared = next((m for m in metadata if isinstance(m, Widget)), None)
+        return inner, declared or inner_widget
+    if is_union(port_type):
+        parts = [split_widget(arg) for arg in typing.get_args(port_type)]
+        if any(
+            part != (arg, None) for part, arg in zip(parts, typing.get_args(port_type))
+        ):
+            widget = next((w for _, w in parts if w is not None), None)
+            return typing.Union[tuple(t for t, _ in parts)], widget  # noqa: UP007
+    return port_type, None
+
+
 def _resolve_type(type_spec: Any) -> Any:
     """Resolve a string type specification to a real Python type.
 
@@ -748,6 +771,10 @@ class Port:
 
     NODE_CLASS_NAME_POSTFIX = "_Node"
 
+    #: The control the GUI draws for the port; class-level so a port built by
+    #: ``__new__`` (``copy()``, unpickling) has one too.
+    widget: Widget | None = None
+
     def __init__(
         self,
         label: str,
@@ -756,6 +783,7 @@ class Port:
         default: Any = None,
         value: Any = None,
         has_explicit_default: bool = False,
+        widget: Widget | None = None,
     ):
         self.label = label
         self.node = node
@@ -779,8 +807,13 @@ class Port:
             if port_type is None:
                 port_type = default
             default = _lit_args[0]
+        # ``Annotated[T, widget]``: the port is a ``T`` that is drawn as *widget*
+        # (one the port was copied with wins: a group's port keeps its child's).
+        port_type, declared = split_widget(port_type)
+        self.widget: Widget | None = widget or declared
         self.type = port_type
         validate_port_default(label, node, default)
+        self._validate_widget(default)
         self.default = default
         # None for value means "not provided — use default".
         # To store an explicit None, set port._value = None directly after
@@ -808,6 +841,7 @@ class Port:
         """Validate and store *new_value*, then set :attr:`ready`."""
         new_value = self._coerce(new_value)
         _type_check(new_value, self.type)
+        self._validate_widget(new_value)
         self._value = new_value
         self.ready = True
 
@@ -949,6 +983,45 @@ class Port:
     #  Internal helpers                                                    #
     # ------------------------------------------------------------------ #
 
+    def resolved_widget(self) -> Widget | None:
+        """The port's widget with the limits it names read from the node's other
+        ports (:meth:`~aiflow.core.widgets.Widget.resolve`), or ``None`` when it
+        has none or they do not make one: a port that does not exist yet, a
+        connected or non-numeric value, a range with ``min >= max``."""
+        if self.widget is None:
+            return None
+        ports = self.node.inputs.ports
+        try:
+            return self.widget.resolve(lambda label: ports[label].value)
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def _validate_widget(self, value: Any, *, relational: bool = False) -> None:
+        """Refuse a plain value the port's widget does not offer.  A reference
+        (another port or node, a group's placeholder) is not a value to check.
+
+        A widget whose limits are other ports' values is checked only with
+        *relational*, when the node runs (:meth:`check_widget`): while a node is
+        being set up the other ports are not final, so what is accepted would
+        depend on the order the ports were set in."""
+        if not isinstance(value, str | int | float):
+            return
+        if self.widget is not None and self.widget.references() and not relational:
+            return
+        widget = self.resolved_widget()
+        if widget is not None:
+            widget.validate(value)
+
+    def check_widget(self) -> None:
+        """Refuse the port's current value if its widget, with the limits the
+        node's ports hold now, does not offer it."""
+        try:
+            self._validate_widget(self._value, relational=True)
+        except ValueError as error:
+            raise ValueError(
+                f"input '{self.label}' of '{self.node.label}': {error}"
+            ) from None
+
     def _coerce(self, value: Any) -> Any:
         """Strip quote wrapping and coerce string→numeric when appropriate."""
         if isinstance(value, str):
@@ -1046,6 +1119,7 @@ class PortCollection:
         default: Any = None,
         value: Any = None,
         has_explicit_default: bool = False,
+        widget: Widget | None = None,
     ) -> None:
         """Register a new port.
 
@@ -1068,11 +1142,13 @@ class PortCollection:
             Initial value (falls back to *default* when ``None``).
         has_explicit_default:
             See :class:`Port`.
+        widget:
+            The control the GUI draws, when *port_type* does not carry one.
         """
         if name == "self":
             raise ValueError("'self' is a reserved port name.")
         self.ports[name] = Port(
-            name, self.node, port_type, default, value, has_explicit_default
+            name, self.node, port_type, default, value, has_explicit_default, widget
         )
 
     # ------------------------------------------------------------------ #

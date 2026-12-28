@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from typing import TYPE_CHECKING, Any
 
 # A module reference, not ``from .node import Node``: aiflow.core.node imports
@@ -26,16 +27,80 @@ if TYPE_CHECKING:
     from aiflow.core.node import Node
 
 
+class KeyPending(LookupError):
+    """A key that needs the output of a non-deterministic node that has not run
+    yet in this run.  Not a failure: the node downstream is keyed once it has."""
+
+
+def _templates(node: Node):
+    """The nodes *node* receives as values, to run itself: a loop's step, a
+    branch's two sides."""
+    for port in node.inputs.ports.values():
+        if isinstance(port._value, _node.Node):
+            yield port._value
+        elif port.connected:
+            source = port.source()
+            if source is not None and source[1] == "self":
+                yield source[0]
+
+
+def _any_template(node: Node, flag: str, expected: bool, seen: set[int]) -> bool:
+    """Whether *node* or a template of it, at any depth, has ``flag`` != *expected*."""
+    if id(node) in seen:
+        return False
+    seen.add(id(node))
+    if getattr(node, flag, expected) != expected:
+        return True
+    return any(_any_template(t, flag, expected, seen) for t in _templates(node))
+
+
+def is_deterministic(node: Node) -> bool:
+    """Whether *node*'s outputs are a function of its inputs, the assumption
+    behind keying a result by its inputs.
+
+    ``False`` for a node declared with ``as_function_node(deterministic=False)``
+    and for a node that runs one as a template: a loop whose step asks the user
+    returns what the answers made of it.
+    """
+    return not _any_template(node, "_deterministic", True, set())
+
+
+def is_interactive(node: Node) -> bool:
+    """Whether *node* asks the user, or runs a template that does: it must run
+    on the thread of the run, where the run's host answers."""
+    return _any_template(node, "_interactive", False, set())
+
+
+def _content_key(value: Any) -> str:
+    """The key of an output *value*: its hash when the value codec can write
+    it, else a key no other value has, so nothing keyed by it is ever reused."""
+    # Not at module level: the codec imports numpy, which importing core must not.
+    from aiflow.core.values import UnsavableValue, encode
+
+    try:
+        data = json.dumps(encode(value), sort_keys=True, allow_nan=False)
+    except UnsavableValue:
+        return hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
 class Keys:
     """The keys of one run: each node's key is computed once.
 
     A node is keyed as it stands when first asked, so a :class:`Keys` must not
     outlive the run that created it: a later edit would not reach the key.
+
+    A non-deterministic node's outputs are not a function of its inputs, so what
+    is downstream of it is keyed by the values it returned: :meth:`record_outputs`
+    takes them once it has run, :meth:`ref` raises :class:`KeyPending` before.
     """
 
     def __init__(self) -> None:
         # id(node) -> (node, key); the node is kept so its id stays unique.
         self._keys: dict[int, tuple[Node, str]] = {}
+        # id(node) -> (node, {output label: key of its value}), of the
+        # non-deterministic nodes that have run.
+        self._outputs: dict[int, tuple[Node, dict[str, str]]] = {}
 
     def of(self, node: Node, inputs: dict | None = None) -> str:
         """The key of *node*.
@@ -53,8 +118,31 @@ class Keys:
         return key
 
     def ref(self, node: Node, handle: str) -> str:
-        """The reference ``"<key>@<handle>"`` to *node*'s port *handle*."""
-        return self.of(node) + "@" + handle
+        """The reference ``"<key>@<handle>"`` to *node*'s port *handle*: for a
+        non-deterministic node the key of the value it returned there.
+
+        Raises:
+            KeyPending: *node* is non-deterministic and has not run yet.
+        """
+        if is_deterministic(node) or handle == "self":
+            return self.of(node) + "@" + handle
+        held = self._outputs.get(id(node))
+        if held is None or handle not in held[1]:
+            raise KeyPending(
+                f"'{node.label}' is not deterministic: its outputs have no key "
+                f"before it has run"
+            )
+        return held[1][handle] + "@" + handle
+
+    def record_outputs(self, node: Node) -> None:
+        """Key the outputs of *node*, a non-deterministic node that has just
+        run, by their values.  Replaces an earlier run of it, as in a loop."""
+        self._outputs[id(node)] = (
+            node,
+            {label: _content_key(port._value) for label, port in node.outputs.items()},
+        )
+        # The keys taken so far may name what *node* returned before.
+        self._keys.clear()
 
     def entry(self, node: Node) -> tuple[str, dict]:
         """*node*'s key and the JSON payload it is computed from: what the

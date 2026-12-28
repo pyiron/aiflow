@@ -40,7 +40,8 @@ from aiflow.core import (
     get_node_from_path,
     secrets,
 )
-from aiflow.core.identity import Keys
+from aiflow.core.identity import KeyPending, Keys
+from aiflow.core.interaction import InteractionUnavailable, use_host
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.discovery import (
@@ -52,6 +53,7 @@ from aiflow.discovery import (
 )
 from aiflow.discovery.library import is_node_module
 from aiflow.gui.gui_config import GUILayout
+from aiflow.gui.interaction_host import GuiInteractionHost
 from aiflow.gui.reactflow import ReactFlowWidget
 
 from .gui_utilities import (
@@ -502,6 +504,18 @@ def _shown_result(graph, result: dict):
             if _is_nglview_widget(value) or _is_ipywidget(value):
                 return value
     return result
+
+
+class _CannotAsk:
+    """The host of a script run: it refuses, so that the node fails with a
+    message instead of waiting for an answer that cannot arrive."""
+
+    def ask(self, request):
+        raise InteractionUnavailable(
+            f"cannot ask {request.prompt!r} here: a script runs on the kernel's "
+            f"own thread, where the answer could not be received. Use the Run "
+            f"button in graph mode, or a node's own Run button."
+        )
 
 
 class PyironFlowWidget:
@@ -989,6 +1003,14 @@ class PyironFlowWidget:
         opened with its own store keeps it)."""
         return self.db if self.db is not None else previous
 
+    def _widget_depends_on(self, label: str, port: str) -> bool:
+        """Whether a widget of node *label* takes its limits from its port *port*."""
+        node = self.graph.nodes.get(label)
+        return node is not None and any(
+            p.widget is not None and port in p.widget.references()
+            for p in node.inputs.ports.values()
+        )
+
     def _check_node_cache_after_input_change(self, label: str) -> None:
         """Badge a node WillLoadFromCache if its new hash is already stored.
 
@@ -1019,6 +1041,9 @@ class PyironFlowWidget:
                 self._node_status[label] = NodeStatus.WILL_LOAD_FROM_CACHE
                 self._push_node_status()
 
+        except KeyPending:
+            # Downstream of a node that asks: its key needs the answer.
+            pass
         except Exception as e:
             self._add_log_entry("warning", f"cache check after input change: {e}")
 
@@ -1098,6 +1123,21 @@ class PyironFlowWidget:
             self._push_tab_trait("run_state", json.dumps(state))
         except Exception as e:
             self._add_log_entry("warning", f"push run_state: {e}")
+
+    def _cmd_answer_interaction(self, payload: str):
+        """Hand the user's answer to the node that asked:
+        ``{"id": ..., "value": ...}``."""
+        try:
+            data = json.loads(payload)
+            ticket, value = data["id"], data["value"]
+        except (json.JSONDecodeError, KeyError, TypeError):
+            self._add_log_entry(
+                "warning", f"answer_interaction: unreadable payload {payload[:80]}"
+            )
+            return
+        host = getattr(self, "_interaction_host", None)
+        if host is None or not host.answer(ticket, value):
+            self._add_log_entry("warning", "answer_interaction: nobody is asking")
 
     def _cmd_stop_run(self, detach: bool = False):
         """Ask a running graph to stop at its next node boundary.
@@ -3497,6 +3537,10 @@ class PyironFlowWidget:
         if command == "stop":
             self._cmd_stop_run()
             return
+        if command == "answer_interaction":
+            # Like stop, it ends a wait, so it must not queue behind the lock.
+            self._cmd_answer_interaction(payload)
+            return
         with self._cmd_lock:
             self._dispatch_command(command, payload)
 
@@ -3693,6 +3737,8 @@ class PyironFlowWidget:
                     )
                     self._invalidate_node_status(d["label"])
                     self._check_node_cache_after_input_change(d["label"])
+                    if self._widget_depends_on(d["label"], d["handle"]):
+                        self.update_gui()  # the slider's range, the options
                 except Exception as e:
                     self._add_log_entry("error", f"change_node_value: {e}")
 
@@ -4674,9 +4720,7 @@ class PyironFlowWidget:
                 return
 
             if mode == "graph":
-                from aiflow.core.workflow_to_graph import (
-                    workflow_code_to_graph_and_run,
-                )
+                from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
                 self._clear_output()
                 self._hide_ipy_output()
@@ -4698,118 +4742,48 @@ class PyironFlowWidget:
                     ]
                 )
 
-                start_time = time.time()
-
+                # The code is loaded here, on the main thread; the graph runs
+                # off it, where a node can ask and Stop can end the wait.
                 try:
-                    graph, run_result, stdout_output = workflow_code_to_graph_and_run(
-                        code,
-                        force_module_reload=self._force_reload(),
-                    )
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        graph = workflow_code_to_graph(
+                            code, force_module_reload=self._force_reload()
+                        )
                 except Exception as e:
-                    tb = traceback.format_exc()
-                    msg = f"Execution failed: {e}"
-                    self._add_log_entry("error", msg)
-                    self._set_mime_output(
-                        [
-                            {
-                                "mime_type": "text/plain",
-                                "data": f"{msg}\n\n{tb}",
-                                "metadata": {"error": True},
-                            }
-                        ]
-                    )
+                    self._show_code_run_failure(f"Execution failed: {e}")
                     return
 
-                execution_time = time.time() - start_time
-                run_result = _shown_result(graph, run_result)
+                def run(cancel):
+                    with contextlib.redirect_stdout(buf):
+                        return graph.run(cancel=cancel)
 
-                self._add_log_entry(
-                    "info",
-                    f"runWorkflowCode(graph): "
-                    f"{len(graph.nodes)} nodes, "
-                    f"result type={type(run_result).__name__}",
-                )
-
-                parts = []
-                if stdout_output.strip():
-                    parts.append(
-                        {
-                            "mime_type": "text/plain",
-                            "data": stdout_output,
-                            "metadata": {},
-                        }
-                    )
-
-                if run_result is not None:
-                    if _is_nglview_widget(run_result):
-                        html, err = _nglview_to_html(run_result)
-                        if html:
-                            self._add_log_entry(
-                                "info",
-                                "[nglview] HTML export succeeded, rendering in Output panel.",
-                            )
-                            if parts:
-                                self._set_mime_output(parts)
-                            self._set_mime_output(
-                                [
-                                    {
-                                        "mime_type": "application/x-widget-html",
-                                        "data": html,
-                                        "metadata": {},
-                                    }
-                                ]
-                            )
-                            self._hide_ipy_output()
-                            return
-                        else:
-                            self._add_log_entry(
-                                "warning",
-                                f"[nglview] HTML export failed, falling back to ipy_output: {err}",
-                            )
-                            if parts:
-                                self._set_mime_output(parts)
-                            self._show_widget_in_ipy_output(run_result)
-                            return
-                    elif _is_ipywidget(run_result):
-                        if parts:
-                            self._set_mime_output(parts)
-                        self._show_widget_in_ipy_output(run_result)
-                        return
-                    else:
-                        result_parts, _ = _capture_rich_output(lambda: run_result)
-                        parts.extend(result_parts)
-
-                if parts:
-                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                    if parts[-1].get("mime_type") == "text/plain":
-                        parts[-1]["data"] += exec_time_str
-                    else:
-                        parts.append(
-                            {
-                                "mime_type": "text/plain",
-                                "data": exec_time_str,
-                                "metadata": {},
-                            }
+                def report(run_result, failure, cancelled, execution_time):
+                    if cancelled:
+                        msg = f"Run stopped by user after {execution_time:.2f}s."
+                        self._add_log_entry("info", msg)
+                        self._set_mime_output(
+                            [
+                                {
+                                    "mime_type": "text/plain",
+                                    "data": f"⏹ {msg}",
+                                    "metadata": {},
+                                }
+                            ]
                         )
-                    self._set_mime_output(parts)
-                    self._hide_ipy_output()
-                else:
-                    self._set_mime_output(
-                        [
-                            {
-                                "mime_type": "text/plain",
-                                "data": (
-                                    f"✓ Workflow '{graph.label}' executed.\n"
-                                    f"  Nodes : {len(graph.nodes)}\n"
-                                    f"  Edges : {len(graph.edges)}\n"
-                                    f"  Result: {run_result!r}\n"
-                                    f"⏱️ Execution time: {execution_time:.2f}s"
-                                ),
-                                "metadata": {},
-                            }
-                        ]
-                    )
-                    self._hide_ipy_output()
+                        self._hide_ipy_output()
+                    elif failure is not None:
+                        self._show_code_run_failure(
+                            f"Execution failed: Graph execution failed: {failure[0]}",
+                            failure[1],
+                        )
+                    else:
+                        self._show_graph_run(
+                            graph, run_result, buf.getvalue(), execution_time
+                        )
+
+                self._run_in_background(graph.label, run, report)
+                return
 
             else:  # script mode
                 self._clear_output()
@@ -4837,7 +4811,12 @@ class PyironFlowWidget:
                 namespace: dict = {}
                 buf = io.StringIO()
                 try:
-                    with contextlib.redirect_stdout(buf):
+                    # A script runs on the kernel's own thread, where the
+                    # browser's answer could never be delivered.
+                    with (
+                        contextlib.redirect_stdout(buf),
+                        use_host(_CannotAsk()),
+                    ):
                         exec(code, namespace)  # noqa: S102
                 except Exception as e:
                     tb = traceback.format_exc()
@@ -4949,6 +4928,113 @@ class PyironFlowWidget:
                     }
                 ]
             )
+
+    def _show_code_run_failure(self, msg: str, tb: str | None = None) -> None:
+        """Show a failed run of the Flow panel's code in the Output panel."""
+        self._add_log_entry("error", msg)
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/plain",
+                    "data": f"{msg}\n\n{tb or traceback.format_exc()}",
+                    "metadata": {"error": True},
+                }
+            ]
+        )
+
+    def _show_graph_run(
+        self, graph, run_result, stdout_output: str, execution_time: float
+    ) -> None:
+        """Show the result of running the Flow panel's code as a graph."""
+        run_result = _shown_result(graph, run_result)
+
+        self._add_log_entry(
+            "info",
+            f"runWorkflowCode(graph): "
+            f"{len(graph.nodes)} nodes, "
+            f"result type={type(run_result).__name__}",
+        )
+
+        parts = []
+        if stdout_output.strip():
+            parts.append(
+                {
+                    "mime_type": "text/plain",
+                    "data": stdout_output,
+                    "metadata": {},
+                }
+            )
+
+        if run_result is not None:
+            if _is_nglview_widget(run_result):
+                html, err = _nglview_to_html(run_result)
+                if html:
+                    self._add_log_entry(
+                        "info",
+                        "[nglview] HTML export succeeded, rendering in Output panel.",
+                    )
+                    if parts:
+                        self._set_mime_output(parts)
+                    self._set_mime_output(
+                        [
+                            {
+                                "mime_type": "application/x-widget-html",
+                                "data": html,
+                                "metadata": {},
+                            }
+                        ]
+                    )
+                    self._hide_ipy_output()
+                    return
+                else:
+                    self._add_log_entry(
+                        "warning",
+                        f"[nglview] HTML export failed, falling back to ipy_output: {err}",
+                    )
+                    if parts:
+                        self._set_mime_output(parts)
+                    self._show_widget_in_ipy_output(run_result)
+                    return
+            elif _is_ipywidget(run_result):
+                if parts:
+                    self._set_mime_output(parts)
+                self._show_widget_in_ipy_output(run_result)
+                return
+            else:
+                result_parts, _ = _capture_rich_output(lambda: run_result)
+                parts.extend(result_parts)
+
+        if parts:
+            exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+            if parts[-1].get("mime_type") == "text/plain":
+                parts[-1]["data"] += exec_time_str
+            else:
+                parts.append(
+                    {
+                        "mime_type": "text/plain",
+                        "data": exec_time_str,
+                        "metadata": {},
+                    }
+                )
+            self._set_mime_output(parts)
+            self._hide_ipy_output()
+        else:
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": (
+                            f"✓ Workflow '{graph.label}' executed.\n"
+                            f"  Nodes : {len(graph.nodes)}\n"
+                            f"  Edges : {len(graph.edges)}\n"
+                            f"  Result: {run_result!r}\n"
+                            f"⏱️ Execution time: {execution_time:.2f}s"
+                        ),
+                        "metadata": {},
+                    }
+                ]
+            )
+            self._hide_ipy_output()
 
     def _cmd_validate_code(self, code: str):
         try:
@@ -5852,103 +5938,45 @@ class PyironFlowWidget:
             )
 
             self._add_log_entry("info", f"Running: {node.label}")
-            start_time = time.time()
 
             # Clear badges from the previous run before the engine starts
             # announcing "Queued", so nothing stale is left on the canvas.
             self._node_status = {}
             self._push_node_status()
 
-            # ----------------------------------------------------------------
-            # The graph runs on a worker thread, not on the kernel's IOLoop.
-            #
-            # ipykernel dispatches comm messages on the shell channel from the
-            # main IOLoop, so a run that blocks that loop also blocks the
-            # `stop` command that is meant to end it — the message would only
-            # be delivered once the run had already finished.  Everything that
-            # touches an ipywidget is handed back to the main thread below, so
-            # the constraint documented in gui.py (nglview opens a ZMQ comm in
-            # __init__) still holds; only pull_node() itself runs off-loop.
-            #
-            # Same shape as _cmd_ai_request, which has run the assistant on a
-            # background thread with a cancel Event since it was written.
-            # ----------------------------------------------------------------
-            cancel = threading.Event()
-            self._run_cancel = cancel
-            self._run_label = node.label
-            self._run_executing = None
-            self._push_run_state(
-                running=True, node=node.label, executing=None, stopping=False
-            )
-
-            def work():
-                out_dict = None
-                failure = None
-                cancelled = False
-                try:
-                    out_dict = self.graph.pull_node(
-                        node.label,
-                        logger=self._add_log_entry,
-                        status_cb=self._on_node_status,
-                        cancel=cancel,
+            def report(out_dict, failure, cancelled, elapsed):
+                if cancelled:
+                    self._report_run_stopped(node, elapsed)
+                elif failure is not None and isinstance(failure[0], QueueJobFailed):
+                    # A blocking run over a node whose last job died.
+                    # News from the queue, reported as such — the
+                    # traceback of the refusal says nothing useful.
+                    self._report_run_submitted(node, [], elapsed, failures=[failure[0]])
+                elif failure is not None:
+                    self._report_run_failed(node, *failure)
+                elif self.graph.last_submissions or self.graph.last_job_failures:
+                    # Non-modal: the run ended because the work is in
+                    # the queue, not because it is done.  Rendering
+                    # out_dict here would show empty ports as results.
+                    self._report_run_submitted(
+                        node,
+                        self.graph.last_submissions,
+                        elapsed,
+                        failures=self.graph.last_job_failures,
                     )
-                except GraphCancelled:
-                    cancelled = True
-                except Exception as e:
-                    failure = (e, traceback.format_exc())
+                else:
+                    self._finish_node_run(node, out_dict, elapsed)
 
-                elapsed = time.time() - start_time
-
-                def finish():
-                    try:
-                        if cancelled:
-                            self._report_run_stopped(node, elapsed)
-                        elif failure is not None and isinstance(
-                            failure[0], QueueJobFailed
-                        ):
-                            # A blocking run over a node whose last job died.
-                            # News from the queue, reported as such — the
-                            # traceback of the refusal says nothing useful.
-                            self._report_run_submitted(
-                                node, [], elapsed, failures=[failure[0]]
-                            )
-                        elif failure is not None:
-                            self._report_run_failed(node, *failure)
-                        elif (
-                            self.graph.last_submissions or self.graph.last_job_failures
-                        ):
-                            # Non-modal: the run ended because the work is in
-                            # the queue, not because it is done.  Rendering
-                            # out_dict here would show empty ports as results.
-                            self._report_run_submitted(
-                                node,
-                                self.graph.last_submissions,
-                                elapsed,
-                                failures=self.graph.last_job_failures,
-                            )
-                        else:
-                            self._finish_node_run(node, out_dict, elapsed)
-                    finally:
-                        self._run_label = None
-                        self._run_executing = None
-                        self._push_run_state(
-                            running=False, node=None, executing=None, stopping=False
-                        )
-                        # Clears this tab's marker in the tab bar.  `_run_label`
-                        # has just been cleared, which is what `_tab_entry`
-                        # reads — the thread itself is still alive here, since
-                        # it is what scheduled this callback.
-                        self._push_app_state()
-
-                _run_on_main_thread(finish)
-
-            self._run_thread = kernel_thread(work, name="aiflow-run")
-            self._run_thread.start()
-            # Light up this tab's "running" marker, now that `_run_active` is
-            # true — a run in a tab the user is not looking at has to be
-            # visible from the tab bar, which is the whole point of letting a
-            # second one start.
-            self._push_app_state()
+            self._run_in_background(
+                node.label,
+                lambda cancel: self.graph.pull_node(
+                    node.label,
+                    logger=self._add_log_entry,
+                    status_cb=self._on_node_status,
+                    cancel=cancel,
+                ),
+                report,
+            )
 
         elif command in ("expand", "collapse"):
             if target_node.expanded:
@@ -6131,6 +6159,72 @@ class PyironFlowWidget:
                 }
             ]
         )
+
+    def _run_in_background(self, label: str, body, report) -> None:
+        """Run ``body(cancel)`` on a worker thread, the one way the canvas runs a graph.
+
+        ipykernel dispatches comm messages on the shell channel from the main
+        IOLoop, so a run that blocks that loop also blocks the ``stop`` command
+        that is meant to end it, and the browser's answer to a node that asks:
+        both would only be delivered once the run had already finished.  So the
+        graph runs off the loop, with a :class:`GuiInteractionHost` set for the
+        thread, and Stop ends a wait.  Everything that touches an ipywidget is
+        handed back to the main thread: ``report(result, failure, cancelled,
+        elapsed)`` runs there, once, however the run ended (*failure* is
+        ``(exception, traceback)`` or ``None``).  The constraint documented in
+        gui.py (nglview opens a ZMQ comm in ``__init__``) still holds; only the
+        run itself is off-loop.
+
+        Same shape as _cmd_ai_request, which has run the assistant on a
+        background thread with a cancel Event since it was written.
+        """
+        cancel = threading.Event()
+        self._run_cancel = cancel
+        self._run_label = label
+        self._run_executing = None
+        self._push_run_state(running=True, node=label, executing=None, stopping=False)
+        host = GuiInteractionHost(
+            lambda state: self._push_run_state(interaction=state), cancel
+        )
+        self._interaction_host = host
+        start_time = time.time()
+
+        def work():
+            result = failure = None
+            cancelled = False
+            try:
+                with use_host(host):
+                    result = body(cancel)
+            except GraphCancelled:
+                cancelled = True
+            except Exception as e:
+                failure = (e, traceback.format_exc())
+            elapsed = time.time() - start_time
+
+            def finish():
+                try:
+                    report(result, failure, cancelled, elapsed)
+                finally:
+                    self._run_label = None
+                    self._run_executing = None
+                    self._push_run_state(
+                        running=False, node=None, executing=None, stopping=False
+                    )
+                    # Clears this tab's marker in the tab bar.  `_run_label`
+                    # has just been cleared, which is what `_tab_entry`
+                    # reads — the thread itself is still alive here, since
+                    # it is what scheduled this callback.
+                    self._push_app_state()
+
+            _run_on_main_thread(finish)
+
+        self._run_thread = kernel_thread(work, name="aiflow-run")
+        self._run_thread.start()
+        # Light up this tab's "running" marker, now that `_run_active` is
+        # true — a run in a tab the user is not looking at has to be
+        # visible from the tab bar, which is the whole point of letting a
+        # second one start.
+        self._push_app_state()
 
     def _report_run_stopped(self, node, execution_time: float):
         """Report a run the user stopped.

@@ -68,6 +68,7 @@ export const NODE_STATE_COLOR: Record<string, string> = {
   WillLoadFromCache:   COLOR.successLight,
   Failed:              COLOR.error,
   Cancelled:           COLOR.gray400,
+  WaitingForInput:     COLOR.accent,
 };
 
 /**
@@ -85,6 +86,7 @@ export const NODE_STATE_RING_WIDTH: Record<string, number> = {
   WillLoadFromCache: 3,
   Failed:            3,
   Cancelled:         3,
+  WaitingForInput:   3,
 };
 
 /**
@@ -105,6 +107,8 @@ const NODE_STATE_RING_STYLE: Record<string, string> = {
   // Distinct from the cached dashes so the two reused-vs-skipped cases do not
   // read the same at a glance.
   Cancelled:       "dotted",
+  // Dotted accent: it is Running, but only the user can move it on.
+  WaitingForInput: "dotted",
 };
 
 /** Gap in px between the node's own border and the status ring. */
@@ -186,6 +190,7 @@ export const NODE_STATE_LABEL: Record<string, string> = {
   WillLoadFromCache: "Cached result available — run will load from cache",
   Failed:            "Failed — see the Log panel",
   Cancelled:         "Stopped before it ran",
+  WaitingForInput:   "Waiting for your answer",
 };
 
 // ─── Handle colors ────────────────────────────────────────────────────────

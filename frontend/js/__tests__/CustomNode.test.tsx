@@ -300,3 +300,53 @@ describe("CustomNode helper functions", () => {
     expect(convertInput("hello", "string")).toEqual({ value: "hello" });
   });
 });
+describe("CustomNode ports with a widget", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const slider = { kind: "slider", min: 0, max: 10, step: 1, log: false };
+
+  function renderWidgetNode(widget: any, type = "int", value: any = 3) {
+    return renderNode({
+      target_labels: ["value"],
+      target_types: [type],
+      target_values: [value],
+      target_connected: [false],
+      target_widgets: [widget],
+    });
+  }
+
+  it("draws a slider instead of a number box and sends one value on release", () => {
+    renderWidgetNode(slider);
+    const range = screen.getByLabelText("slider");
+    fireEvent.change(range, { target: { value: "7" } });
+    expect(mockContext).not.toHaveBeenCalled();
+    fireEvent.pointerUp(range);
+    expect(mockContext).toHaveBeenCalledTimes(1);
+    expect(mockContext).toHaveBeenCalledWith("Node1", 0, 7, "value");
+  });
+
+  it("draws a drop-down for a choice and sends the option picked", () => {
+    renderWidgetNode({ kind: "choice", options: ["a", "b"] }, "str", "a");
+    fireEvent.change(screen.getByLabelText("choice"), { target: { value: "1" } });
+    expect(mockContext).toHaveBeenCalledWith("Node1", 0, "b", "value");
+  });
+
+  it("draws an ordinary editor for a port without a widget", () => {
+    renderWidgetNode(null);
+    expect(screen.queryByLabelText("slider")).toBeNull();
+    expect(screen.getByDisplayValue("3")).toBeTruthy();
+  });
+
+  it("draws no editor for a port that is connected", () => {
+    renderNode({
+      target_labels: ["value"],
+      target_types: ["int"],
+      target_values: ["NotData"],
+      target_connected: [true],
+      target_widgets: [slider],
+    });
+    expect(screen.queryByLabelText("slider")).toBeNull();
+  });
+});

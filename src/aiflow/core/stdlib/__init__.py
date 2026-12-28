@@ -7,6 +7,8 @@
 * :mod:`aiflow.core.stdlib.utilities` — values, lists, object access and
   conditions.
 * :mod:`aiflow.core.stdlib.files` — reading and writing text and JSON files.
+* :mod:`aiflow.core.stdlib.inputs` — values from the user: sliders and combo
+  boxes set on the canvas, questions asked while the workflow runs.
 
 The nodes are re-exported here for convenience; a node keeps the path of its
 module (``aiflow.core.stdlib.controls.Map``) however it was imported, and
@@ -26,6 +28,17 @@ from .executors import (
     ThreadPoolExecutor,
 )
 from .files import ReadJSON, ReadText, WriteJSON, WriteText
+from .inputs import (
+    AskNumber,
+    AskText,
+    Checkbox,
+    ChooseFrom,
+    ComboBox,
+    Confirm,
+    FloatSlider,
+    IntSlider,
+    TextInput,
+)
 from .utilities import (
     And,
     Append,
@@ -69,6 +82,15 @@ __all__ = [
     "ReadText",
     "WriteJSON",
     "WriteText",
+    "AskNumber",
+    "AskText",
+    "Checkbox",
+    "ChooseFrom",
+    "ComboBox",
+    "Confirm",
+    "FloatSlider",
+    "IntSlider",
+    "TextInput",
     "And",
     "Append",
     "DictOf",

@@ -7,6 +7,9 @@ import {
 } from "@xyflow/react";
 import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
 import { OptionalLiteralSelect } from "./OptionalLiteralSelect";
+import { ChoiceInput, SliderInput } from "./WidgetInput";
+import { canvasWidget } from "./widgets";
+import type { ChoiceSpec, SliderSpec, WidgetSpec } from "./widgets";
 import { parseLiteralType } from "./utils";
 import { Checkbox } from "./Checkbox";
 import {
@@ -63,6 +66,8 @@ interface NodeData {
    * removed; static rows cannot.
    */
   target_portlist?: (string | null)[];
+  /** The control each port is drawn as, parallel to target_labels; see types.ts. */
+  target_widgets?: (WidgetSpec | null)[];
   /** PortList declaration names on this node — drives the "+" button. */
   portlist_names?: string[];
   [key: string]: unknown;
@@ -537,6 +542,8 @@ interface PortRowProps {
   inputType?: string;
   inputValue?: string | number | boolean | null;
   inputConnected?: boolean;
+  /** The slider or choice this port is drawn as, if it has one. */
+  inputWidget?: SliderSpec | ChoiceSpec | null;
   inputHighlighted?: boolean;
   onInputHover?: (s: boolean) => void;
   onInputChange?: (v: unknown) => void;
@@ -557,6 +564,7 @@ const PortRow: React.FC<PortRowProps> = ({
   inputType = "",
   inputValue = null,
   inputConnected = false,
+  inputWidget = null,
   inputHighlighted = false,
   onInputHover,
   onInputChange,
@@ -627,7 +635,36 @@ const PortRow: React.FC<PortRowProps> = ({
           {/* Input widget */}
           {!inputConnected && !isNonPrimitive && (
             <div style={{ flexShrink: 0 }}>
-              {optional || isLiteral ? (
+              {inputWidget?.kind === "slider" ? (
+                <SliderInput
+                  spec={inputWidget}
+                  value={inputValue}
+                  onCommit={push}
+                  style={{
+                    // Wider than the other editors: 100px leaves the track
+                    // about 40px once the number box is beside it.
+                    width: NODE_LAYOUT.inputWidth + 60,
+                    height: ROW_H - 6,
+                    fontSize: FONT.inputSize,
+                    boxSizing: "border-box",
+                  }}
+                />
+              ) : inputWidget?.kind === "choice" ? (
+                <ChoiceInput
+                  spec={inputWidget}
+                  value={inputValue}
+                  onCommit={push}
+                  style={{
+                    width: NODE_LAYOUT.inputWidth,
+                    height: ROW_H - 6,
+                    fontSize: FONT.inputSize,
+                    boxSizing: "border-box",
+                    border: fb,
+                    color: fc,
+                    backgroundColor: fbg,
+                  }}
+                />
+              ) : optional || isLiteral ? (
                 <OptionalLiteralSelect
                   value={editValue || null}
                   options={isLiteral ? (options as string[]) : []}
@@ -1024,6 +1061,7 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
             inputType={data.target_types[index]}
             inputValue={data.target_values[index]}
             inputConnected={data.target_connected?.[index] ?? false}
+            inputWidget={canvasWidget(data.target_widgets?.[index])}
             inputHighlighted={hoverState[`left-${index}`] ?? false}
             onInputHover={(s) =>
               setHoverState((p) => ({ ...p, [`left-${index}`]: s }))
