@@ -63,7 +63,18 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   one place any key or `"<key>@<handle>"` reference comes from.  A run creates
   one `Keys`, shared by everything in it that asks for a key (the trim of the
   work list, the store lookup, the sweep's cells, the queue), so each node's key
-  is computed once per run; a bare `get_hash` takes a fresh one.
+  is computed once per run; a bare `get_hash` takes a fresh one.  A node declared
+  `deterministic=False` (or running one as a template: `is_deterministic`) is not
+  keyed by its inputs, since they do not name its outputs: it always runs, is
+  never restored or stored, and `Keys.ref` gives what is downstream of it the key
+  of the value it returned (`Keys.record_outputs`), or raises `KeyPending` before
+  it has run.
+- **Asking the user**: `interaction.py` (`ask`, `use_host`, `InteractionHost`)
+  is how an `interactive=True` node asks; the host of the run answers (the GUI's
+  `gui/interaction_host.py`, the console, a test's scripted one), and such a node
+  runs on the run's own thread.  `widgets.py` (`Slider`, `Choice`, `Text`,
+  `Checkbox`) describes the controls: declared on a port with `Annotated` they
+  are `Port.widget`, and they type the questions; they are never hashed.
 - **Execution**: `cancellation.py` (`ForkExecutor`, `run_external`,
   `GraphCancelled`) imports no other core module; `remote_cache.py` submits to
   executorlib and queues and watches queued jobs (`NodeSubmitted`,

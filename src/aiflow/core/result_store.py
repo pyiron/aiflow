@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from aiflow.core.identity import Keys
+from aiflow.core.identity import Keys, is_deterministic
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.core.storage.outputs import load_outputs, store_node_outputs
@@ -176,7 +176,10 @@ def resolve_store(graph=None, override: ResultStore | None = None) -> ResultStor
 
 
 def keeps_outputs(node, store_all: bool) -> bool:
-    """Whether *node*'s outputs are kept: its ``store`` input, or ``store_all``."""
+    """Whether *node*'s outputs are kept: its ``store`` input, or ``store_all``.
+    Never for a non-deterministic node: its inputs do not name its outputs."""
+    if not is_deterministic(node):
+        return False
     port = node.inputs.ports.get("store")
     return store_all or bool(getattr(port, "value", False))
 
@@ -295,6 +298,11 @@ def start_cached(
         ``None`` when the node was restored or skipped; otherwise a function
         that saves the node once it has run.
     """
+    if not is_deterministic(node):
+        # Always runs, and is not stored: what it returns keys what is
+        # downstream of it.
+        node._pre_exec_hash = None
+        return lambda: (keys or Keys()).record_outputs(node)
     stores = keeps_outputs(node, store_all)
     records = record and isinstance(store, CheckpointStore)
     key = None

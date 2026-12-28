@@ -55,7 +55,7 @@ import logging
 import threading
 import weakref
 
-from aiflow.core.identity import Keys
+from aiflow.core.identity import Keys, is_deterministic
 from aiflow.core.result_store import (
     STATUS_INCOMPLETE,
     STATUS_SUBMITTED,
@@ -172,8 +172,11 @@ def recovery_hash(
     a caller-supplied *node_hash*: :meth:`Graph._execute_nodes` pins the
     pre-execution hash for nodes that mutate their inputs while running, and
     that pinned value is the one the next run will look up.  Otherwise the key
-    comes from *keys*, the run's, or a fresh :class:`Keys`.
+    comes from *keys*, the run's, or a fresh :class:`Keys`.  A non-deterministic
+    node has none: its inputs do not name its result, so nothing may recover it.
     """
+    if not is_deterministic(node):
+        return None
     if node_hash is not None:
         return node_hash
     pinned = getattr(node, "_pre_exec_hash", None)

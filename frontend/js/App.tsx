@@ -77,6 +77,9 @@ import type { BrowseResult } from "./DirectoryPicker";
 import TabStrip, { TabMenuList } from "./TabStrip";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
+import { createCommandQueue } from "./commandQueue";
+import InteractionDialog from "./InteractionDialog";
+import type { InteractionRequest } from "./InteractionDialog";
 import RemoteNodeDialog, {
   RemoteNode,
   dropAction,
@@ -224,8 +227,12 @@ const NODE_TYPES = {
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
+/** Milliseconds between two commands sent in a burst; see commandQueue.ts. */
+const COMMAND_GAP_MS = 30;
+
 const CMD = {
   CHANGE_NODE_VALUE: "change_node_value",
+  ANSWER_INTERACTION: "answer_interaction",
   SELECTED_NODES: "selected_nodes",
   ADD_EDGE: "add_edge",
   DELETE_NODE: "delete_node",
@@ -948,6 +955,9 @@ function AppInner({ model, dbg }: AppProps) {
     executing: null,
     stopping: false,
   });
+  // The question an interactive node is asking, if one is: shown as a dialog
+  // until it is answered or the run is stopped.
+  const [interaction, setInteraction] = useState<InteractionRequest | null>(null);
   const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
   // Rows whose recovery the backend has not acknowledged yet.  Recovery takes
   // seconds, so the row's button has to show that something is happening.
@@ -1166,6 +1176,17 @@ function AppInner({ model, dbg }: AppProps) {
   }, [containerWidth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── sendCommand ────────────────────────────────────────────────────
+  // The commands go out one at a time: two set in the same tick would leave
+  // only the last (see commandQueue.ts).
+  const commandQueue = useMemo(
+    () =>
+      createCommandQueue((msg) => {
+        model.set("commands", msg);
+        model.save_changes();
+      }, COMMAND_GAP_MS),
+    [model],
+  );
+
   const sendCommand = useCallback(
     // `logAs` replaces the payload in the Log panel — for a command that is not
     // wholly secret but carries one field that is, so the rest stays readable.
@@ -1192,10 +1213,9 @@ function AppInner({ model, dbg }: AppProps) {
           SECRET_CMDS.has(command) ? "***" : (logAs ?? payload).slice(0, 80)
         }`,
       );
-      model.set("commands", msg);
-      model.save_changes();
+      commandQueue.push(msg);
     },
-    [model, dbg],
+    [commandQueue, dbg],
   );
 
   useEffect(() => {
@@ -1555,13 +1575,18 @@ function AppInner({ model, dbg }: AppProps) {
     const onRunState = () => {
       try {
         const raw = model.get("run_state");
-        const s = raw ? (JSON.parse(raw) as Partial<RunState>) : {};
+        const s = raw
+          ? (JSON.parse(raw) as Partial<RunState> & {
+              interaction?: InteractionRequest | null;
+            })
+          : {};
         setRunState({
           running: !!s.running,
           node: s.node ?? null,
           executing: s.executing ?? null,
           stopping: !!s.stopping,
         });
+        setInteraction(s.interaction ?? null);
       } catch (e) {
         dbg.log("error", `onRunState: ${e}`);
       }
@@ -3325,6 +3350,18 @@ function AppInner({ model, dbg }: AppProps) {
                 </Controls>
               </ReactFlow>
             </CanvasDropZone>
+            {interaction && (
+              <InteractionDialog
+                request={interaction}
+                onAnswer={(value) =>
+                  sendCommand(
+                    CMD.ANSWER_INTERACTION,
+                    JSON.stringify({ id: interaction.id, value }),
+                  )
+                }
+                onStop={() => sendCommand(CMD.STOP_NODE, "")}
+              />
+            )}
             {remoteNodeAsked && (
               <RemoteNodeDialog
                 node={remoteNodeAsked.node}

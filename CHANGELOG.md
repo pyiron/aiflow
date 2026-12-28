@@ -530,6 +530,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **Nodes that take a value from the user**, in `aiflow.core.stdlib.inputs`.
+  `IntSlider`, `FloatSlider`, `ComboBox`, `Checkbox` and `TextInput` are set on
+  the canvas before the run; `Confirm`, `ChooseFrom`, `AskNumber` and `AskText`
+  ask while the workflow runs, in a dialog on the canvas (or on the console
+  without one), and return the answer.  Stop ends a waiting run.
+- **Widgets on ports**: `Annotated[float, Slider(0, 1)]` (also `Choice`, `Text`,
+  `Checkbox`, from `aiflow.core.widgets`) makes the canvas draw a slider or a
+  drop-down for any node's port.  The port keeps its bare type; a value the
+  widget does not offer is refused; the widget is not part of the hash.  A
+  limit given as a string (`Slider("minimum", "maximum")`) is read from that
+  port of the same node.
+- **`as_function_node(deterministic=False)`** marks a node whose outputs are not
+  a function of its inputs (it asks the user, reads a sensor).  It always runs
+  and is never restored from or saved to a store; what is downstream of it is
+  keyed by the values it returned, so the same answer reuses the results
+  downstream and a different one recomputes them.  A loop or branch whose
+  template is such a node is too.  `interactive=True` (implies it) also runs
+  the node on the thread of the run, never on an executor.  Hashes of
+  deterministic nodes are unchanged.  New status `WaitingForInput`.
 - **The Deep Agents harness suggests the models its OpenAI-compatible
   endpoint lists.**  The GUI asks `/models` (5 s, no retries) with the stored
   `OPENAI_API_KEY`; without a key or an answer it suggests the default
@@ -742,6 +761,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A node that asks the user now works from every Run button of the GUI.**  The
+  Flow panel's Run ran the whole workflow on the kernel's own thread, so a
+  question was never shown and the run hung.  It now runs like a node's Run
+  button (a worker thread, the question on the canvas, Stop ends the wait).  A
+  script run from the panel cannot be answered and fails with a message.
+- **The GUI no longer drops a command sent in the same tick as another.**  The
+  browser sends every command through one widget trait, so of two commands set
+  together only the last arrived: releasing a slider (value change plus node
+  selection) lost the value, and the next run used the old one.  Commands now
+  go out one at a time, in order.  The slider is also wider.
 - **The nodes of aiflow's standard library are listed and found like those of
   any node library**: in the GUI's node tree, in node search and in the
   assistant's `NODE_INDEX.md`.  aiflow registers `aiflow.core.stdlib` under

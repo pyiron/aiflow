@@ -22,7 +22,7 @@ from ._html import html_table
 from .cancellation import GraphCancelled, current_cancel, publish_cancel
 from .edge import Edge
 from .graph_utils import collapse_node, expand_node
-from .identity import Keys
+from .identity import Keys, is_interactive
 from .node import (
     RESERVED_PORTS,
     GroupNode,
@@ -1903,6 +1903,7 @@ class Graph:
             default=port.default,
             value=port._value,
             has_explicit_default=False,
+            widget=port.widget,
         )
         group_node.inputs.ports[gport].ready = port.ready
 
@@ -2659,6 +2660,9 @@ class Graph:
         futures = []
         with contextlib.ExitStack() as lent:
             for node, _ in started:
+                if is_interactive(node):
+                    futures.append(None)  # runs here, below
+                    continue
                 try:
                     self._wire_inputs(node)
                     lent.enter_context(
@@ -2669,11 +2673,20 @@ class Graph:
                     )
                 except Exception as error:
                     futures.append(error)
+            # A node that asks the user needs the run's own thread, where its
+            # host is set; the others work while it waits.
+            for i, pair in enumerate(started):
+                if futures[i] is None:
+                    error = self._execute_level([pair], store, None, keys)[0]
+                    futures[i] = _RAN_HERE if error is None else error
             concurrent.futures.wait(
                 [f for f in futures if isinstance(f, concurrent.futures.Future)]
             )
         outcomes = []
         for (node, _), future in zip(started, futures):
+            if future is _RAN_HERE:
+                outcomes.append(None)
+                continue
             if isinstance(future, Exception):
                 outcomes.append(future)
                 continue
@@ -3150,6 +3163,11 @@ class Graph:
 # ---------------------------------------------------------------------------
 # Running a node on a run-level executor
 # ---------------------------------------------------------------------------
+
+
+#: What a node of an executor's level that ran on this thread leaves where its
+#: future would be, when it did not fail.
+_RAN_HERE = object()
 
 
 class _RunInContext:

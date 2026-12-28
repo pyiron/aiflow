@@ -4,7 +4,8 @@
 node at the end of the graph produced, as a viewer workflow expects, and
 otherwise the result itself.
 
-The widget is built with ``__new__`` and the panel's outputs mocked, as in
+The widget is built with ``__new__`` and the panel's outputs mocked (the run itself
+is on a worker thread, which the helper waits for), as in
 ``test_settings_allow_remote_source.py``.
 """
 
@@ -44,9 +45,12 @@ def _run(code):
         "_hide_ipy_output",
         "_set_mime_output",
         "_show_widget_in_ipy_output",
+        "_push_run_state",
+        "_push_app_state",
     ):
         setattr(w, name, MagicMock())
     w._cmd_run_workflow_code(json.dumps({"code": code, "mode": "graph"}))
+    w._run_thread.join(30)  # the graph runs on a worker thread
     return w
 
 

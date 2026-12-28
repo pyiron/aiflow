@@ -51,7 +51,8 @@ export interface NodeData {
   /** Input port names (left-hand side handles) */
   target_labels: string[];
 
-  import_path?: string;
+  import type { WidgetSpec } from "./widgets";
+import_path?: string;
 
   /**
    * Current values of input ports.
@@ -111,6 +112,13 @@ export interface NodeData {
    * child labels rather than a value, so they get no row and no handle.
    */
   target_portlist?: (string | null)[];
+
+  /**
+   * Parallel array to target_labels — the control a port is drawn as (a slider,
+   * a choice, …) with its limits already read from the node's other ports, or
+   * null for an ordinary editor.
+   */
+  target_widgets?: (WidgetSpec | null)[];
 
   /**
    * Ordered PortList declaration names on this node.  Non-empty means the node
