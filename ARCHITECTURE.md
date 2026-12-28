@@ -181,6 +181,12 @@ sends commands through one string trait, `commands`; Python sends state back
 as JSON traits. The React source is `frontend/js/` (entry `widget.tsx`);
 `npm run build` writes `src/aiflow/gui/static/`.
 
+`serve.py` shows the same `PyironFlow` without Jupyter: a tornado server on
+localhost whose page syncs the widget's traits over a WebSocket.  An outside agent
+(Claude Code) edits that graph with the assistant's `TOOL_SPECS`, through
+`mcp_bridge.py`, a stdio MCP server that holds no state.  Its client asks the user
+before destructive calls; the server confirms nothing.
+
 ### Evaluation (`evals/`, `aiflow_evals`)
 
 The benchmark runs `aiflow.ai.loop` through any registered harness. The aiflow arm

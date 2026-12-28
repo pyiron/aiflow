@@ -28,6 +28,7 @@ nav:
     - Grouping: concepts/grouping.md
   - User Guide:
     - Settings: user-guide/settings.md
+    - Canvas in Claude Code: user-guide/claude-code.md
     - Module Reloading: MODULE_RELOADING.md
   - Execution:
     - Executors: execution/executors.md

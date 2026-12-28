@@ -595,6 +595,9 @@ class PyironFlowWidget:
         # receive the `stop` command that ends it.  Mirrors the AI fields below.
         self._run_thread: threading.Thread | None = None
         self._run_cancel: threading.Event | None = None
+        #: ``(result, failure, cancelled, elapsed)`` of the last finished run, as
+        #: ``_run_in_background`` handed it to its report.
+        self._run_outcome: tuple | None = None
         self._run_label: str | None = None
         #: Label of the node executing right now — where Stop is offered.
         self._run_executing: str | None = None
@@ -5917,65 +5920,15 @@ class PyironFlowWidget:
                 )
                 return
 
-            self._clear_output()
-            self._hide_ipy_output()
-            self._set_mime_output(
-                [
-                    {
-                        "mime_type": "text/html",
-                        "data": (
-                            f'<div style="display: flex; align-items: center; gap: 10px;">'
-                            "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
-                            '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
-                            '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
-                            "</svg>"
-                            f"<span>Running node '{node.label}'...</span>"
-                            "</div>"
-                        ),
-                        "metadata": {"running": True},
-                    }
-                ]
-            )
-
-            self._add_log_entry("info", f"Running: {node.label}")
-
-            # Clear badges from the previous run before the engine starts
-            # announcing "Queued", so nothing stale is left on the canvas.
-            self._node_status = {}
-            self._push_node_status()
-
-            def report(out_dict, failure, cancelled, elapsed):
-                if cancelled:
-                    self._report_run_stopped(node, elapsed)
-                elif failure is not None and isinstance(failure[0], QueueJobFailed):
-                    # A blocking run over a node whose last job died.
-                    # News from the queue, reported as such — the
-                    # traceback of the refusal says nothing useful.
-                    self._report_run_submitted(node, [], elapsed, failures=[failure[0]])
-                elif failure is not None:
-                    self._report_run_failed(node, *failure)
-                elif self.graph.last_submissions or self.graph.last_job_failures:
-                    # Non-modal: the run ended because the work is in
-                    # the queue, not because it is done.  Rendering
-                    # out_dict here would show empty ports as results.
-                    self._report_run_submitted(
-                        node,
-                        self.graph.last_submissions,
-                        elapsed,
-                        failures=self.graph.last_job_failures,
-                    )
-                else:
-                    self._finish_node_run(node, out_dict, elapsed)
-
-            self._run_in_background(
-                node.label,
+            self._run_and_report(
+                node,
                 lambda cancel: self.graph.pull_node(
                     node.label,
                     logger=self._add_log_entry,
                     status_cb=self._on_node_status,
                     cancel=cancel,
                 ),
-                report,
+                lambda outputs, elapsed: self._finish_node_run(node, outputs, elapsed),
             )
 
         elif command in ("expand", "collapse"):
@@ -6160,6 +6113,71 @@ class PyironFlowWidget:
             ]
         )
 
+    def run_graph(self) -> None:
+        """Run the whole graph on a worker thread, as Run does with one node."""
+        graph = self.graph
+        self._run_and_report(
+            graph,
+            lambda cancel: graph.run(status_cb=self._on_node_status, cancel=cancel),
+            lambda result, elapsed: self._show_graph_run(graph, result, "", elapsed),
+        )
+
+    def _run_and_report(self, target, body, show) -> None:
+        """Run ``body(cancel)`` for *target*, a node or the graph, with live status
+        on the canvas; ``show(result, elapsed)`` renders the result of a run that
+        completed."""
+        self._clear_output()
+        self._hide_ipy_output()
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/html",
+                    "data": (
+                        f'<div style="display: flex; align-items: center; gap: 10px;">'
+                        "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
+                        '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                        '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                        "</svg>"
+                        f"<span>Running '{target.label}'...</span>"
+                        "</div>"
+                    ),
+                    "metadata": {"running": True},
+                }
+            ]
+        )
+
+        self._add_log_entry("info", f"Running: {target.label}")
+
+        # Clear badges from the previous run before the engine starts
+        # announcing "Queued", so nothing stale is left on the canvas.
+        self._node_status = {}
+        self._push_node_status()
+
+        def report(result, failure, cancelled, elapsed):
+            if cancelled:
+                self._report_run_stopped(target, elapsed)
+            elif failure is not None and isinstance(failure[0], QueueJobFailed):
+                # A blocking run over a node whose last job died.
+                # News from the queue, reported as such — the
+                # traceback of the refusal says nothing useful.
+                self._report_run_submitted(target, [], elapsed, failures=[failure[0]])
+            elif failure is not None:
+                self._report_run_failed(target, *failure)
+            elif self.graph.last_submissions or self.graph.last_job_failures:
+                # Non-modal: the run ended because the work is in
+                # the queue, not because it is done.  Rendering
+                # the result here would show empty ports as results.
+                self._report_run_submitted(
+                    target,
+                    self.graph.last_submissions,
+                    elapsed,
+                    failures=self.graph.last_job_failures,
+                )
+            else:
+                show(result, elapsed)
+
+        self._run_in_background(target.label, body, report)
+
     def _run_in_background(self, label: str, body, report) -> None:
         """Run ``body(cancel)`` on a worker thread, the one way the canvas runs a graph.
 
@@ -6200,6 +6218,7 @@ class PyironFlowWidget:
             except Exception as e:
                 failure = (e, traceback.format_exc())
             elapsed = time.time() - start_time
+            self._run_outcome = (result, failure, cancelled, elapsed)
 
             def finish():
                 try:

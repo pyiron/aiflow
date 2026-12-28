@@ -530,6 +530,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The canvas runs without Jupyter, as a local web page**
+  (`python -m aiflow.gui.serve`), so it can stay open in the Browser pane of the
+  Claude desktop app.  `python -m aiflow.gui.mcp_bridge` gives Claude Code, or
+  another MCP client, the assistant's graph tools on that same live graph; its
+  edits can be undone on the canvas and its runs stopped there.  Setup:
+  `docs/user-guide/claude-code.md`.  The `gui` extra now also needs `tornado` and
+  `mcp`.
 - **Nodes that take a value from the user**, in `aiflow.core.stdlib.inputs`.
   `IntSlider`, `FloatSlider`, `ComboBox`, `Checkbox` and `TextInput` are set on
   the canvas before the run; `Confirm`, `ChooseFrom`, `AskNumber` and `AskText`

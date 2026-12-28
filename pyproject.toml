@@ -73,6 +73,9 @@ gui = [
     "ipython",
     "ipywidgets",
     "pygments",
+    # The canvas without Jupyter (aiflow.gui.serve) and its MCP server.
+    "tornado",
+    "mcp>=2",
 ]
 # The deepagents harness (aiflow.ai.harnesses.deepagents): LangChain Deep
 # Agents, with the chat models of Anthropic and of OpenAI-compatible endpoints.
