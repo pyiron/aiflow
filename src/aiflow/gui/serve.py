@@ -6,21 +6,30 @@ comm; an agent edits it through the graph tools (``POST /call``, which
 :mod:`aiflow.gui.mcp_bridge` offers as MCP tools).  See
 ``docs/user-guide/claude-code.md``.
 
-The server runs workflows, i.e. arbitrary code.  It listens on the loopback
-interface only and refuses requests that another web page sends
-(:meth:`_LocalOnly.prepare`).  Other users of the same machine can reach it, so
-do not run it on a shared login node.
+The server runs workflows, i.e. arbitrary code, and has no password.  It listens on
+the loopback interface only and refuses requests that another web page sends
+(:meth:`_LocalOnly.prepare`).  Other users of the same machine can reach a port, so
+on a shared machine give it a ``--socket`` instead, a file only its owner can open;
+:mod:`aiflow.gui.remote` does that on a cluster and tunnels to it.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client
 import json
 import os
 import pathlib
+import signal
+import socket
+import subprocess
+import sys
 import threading
+import time
 
+import tornado.httpserver
+import tornado.netutil
 import tornado.web
 import tornado.websocket
 
@@ -52,7 +61,7 @@ _PAGE = """<!doctype html>
   }
 </style>
 <div id="canvas"></div>
-<div id="lost" hidden>The aiflow server has stopped. This page reloads when it is back.</div>
+<div id="lost" hidden>No connection to the aiflow server. This page reloads when it is back.</div>
 <script type="module">
   import { render } from "/static/widget.js";
 
@@ -121,6 +130,7 @@ class CanvasServer:
                 (r"/", _Page),
                 (r"/ws", _Browser, {"server": self}),
                 (r"/call", _Call, {"server": self}),
+                (r"/status", _Status),
                 (r"/static/(.*)", _Static, {"path": str(_STATIC)}),
             ],
             websocket_max_message_size=2**28,
@@ -232,6 +242,11 @@ class _Page(_LocalOnly):
         self.write(_PAGE)
 
 
+class _Status(_LocalOnly):
+    def get(self) -> None:
+        self.write({"pid": os.getpid()})
+
+
 class _Static(_LocalOnly, tornado.web.StaticFileHandler):
     def set_extra_headers(self, path: str) -> None:
         self.set_header("Cache-Control", "no-cache")  # a rebuilt widget shows
@@ -271,9 +286,64 @@ class _Browser(_LocalOnly, tornado.websocket.WebSocketHandler):
         self.server.browsers.discard(self)
 
 
-async def _serve(server: CanvasServer, port: int) -> None:
-    server.app().listen(port, address="127.0.0.1")
-    print(f"aiflow canvas: http://localhost:{port}", flush=True)
+def running_pid(path: pathlib.Path) -> int | None:
+    """The process serving the socket *path*, ``None`` when there is none."""
+    connection = http.client.HTTPConnection("localhost")
+    connection.sock = socket.socket(socket.AF_UNIX)
+    try:
+        connection.sock.connect(str(path))
+        connection.request("GET", "/status")
+        return json.load(connection.getresponse())["pid"]
+    except (FileNotFoundError, ConnectionError):
+        return None
+    finally:
+        connection.close()
+
+
+def _private_directory(path: pathlib.Path) -> None:
+    """Create *path* for this user alone, or refuse one that others can enter:
+    they could reach the socket in it, or have put their own there."""
+    path.mkdir(mode=0o700, exist_ok=True)
+    status = path.lstat()
+    if status.st_uid != os.getuid() or status.st_mode & 0o077:
+        raise SystemExit(f"{path} must belong to you and be closed to others (0700).")
+
+
+def _start_in_background(path: pathlib.Path, argv: list[str]) -> None:
+    """Have a server on the socket *path* that outlives this process: the one
+    already running, else a new one with the arguments *argv*."""
+    log = path.with_suffix(".log")
+    pid, state = running_pid(path), "already running"
+    if pid is None:
+        with open(log, "wb") as output:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "aiflow.gui.serve", *argv],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        while (pid := running_pid(path)) is None:
+            if process.poll() is not None:
+                raise SystemExit(
+                    f"The server did not start:\n{log.read_text()[-3000:]}"
+                )
+            time.sleep(0.2)
+        state = "started"
+    print(
+        f"aiflow server {state} on {socket.gethostname()}, process {pid}, log {log}",
+        flush=True,
+    )
+
+
+async def _serve(server: CanvasServer, port: int, path: pathlib.Path | None) -> None:
+    if path is None:
+        server.app().listen(port, address="127.0.0.1")
+        print(f"aiflow canvas: http://localhost:{port}", flush=True)
+    else:
+        listener = tornado.netutil.bind_unix_socket(str(path), mode=0o600)
+        tornado.httpserver.HTTPServer(server.app()).add_socket(listener)
+        print(f"aiflow canvas: {path}", flush=True)
     await asyncio.Event().wait()
 
 
@@ -284,9 +354,41 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("files", nargs="*", help="workflow files to open, one per tab")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(
+        "--socket",
+        type=pathlib.Path,
+        help="listen on this Unix socket, which only you can open, not on a port",
+    )
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--background",
+        action="store_true",
+        help="start the server on --socket detached, unless it is running, and return",
+    )
+    action.add_argument(
+        "--stop", action="store_true", help="stop the server on --socket"
+    )
+    parser.add_argument(
         "--workflows", help="workflow directory (default: the one in the settings)"
     )
+    argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
+
+    if args.socket is not None:
+        _private_directory(args.socket.parent)
+    elif args.background or args.stop:
+        parser.error("--background and --stop need --socket")
+    if args.background:
+        rest = [a for a in argv if a != "--background"]
+        return _start_in_background(args.socket, rest)
+    if args.socket is not None:
+        pid = running_pid(args.socket)
+        if args.stop:
+            if pid is not None:
+                os.kill(pid, signal.SIGTERM)
+            print("No server is running." if pid is None else f"Stopped process {pid}.")
+            return
+        if pid is not None:
+            raise SystemExit(f"Process {pid} already serves {args.socket}.")
 
     # Runs are off the main thread, where a windowed matplotlib backend crashes.
     os.environ["MPLBACKEND"] = "Agg"
@@ -295,7 +397,7 @@ def main(argv: list[str] | None = None) -> None:
         workflow_path=args.workflows,
     )
     try:
-        asyncio.run(_serve(CanvasServer(flow), args.port))
+        asyncio.run(_serve(CanvasServer(flow), args.port, args.socket))
     except KeyboardInterrupt:
         pass
 

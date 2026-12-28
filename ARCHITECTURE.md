@@ -185,7 +185,9 @@ as JSON traits. The React source is `frontend/js/` (entry `widget.tsx`);
 localhost whose page syncs the widget's traits over a WebSocket.  An outside agent
 (Claude Code) edits that graph with the assistant's `TOOL_SPECS`, through
 `mcp_bridge.py`, a stdio MCP server that holds no state.  Its client asks the user
-before destructive calls; the server confirms nothing.
+before destructive calls; the server confirms nothing.  On a cluster the server listens
+on a socket only its owner can open, and `remote.py`, on the user's computer, starts it
+and tunnels to it over SSH; nothing else differs from a local server.
 
 ### Evaluation (`evals/`, `aiflow_evals`)
 

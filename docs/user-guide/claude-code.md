@@ -99,4 +99,5 @@ goes into `launch.json` and, as `--port`, into the bridge's arguments.
   live ipywidgets need Jupyter.
 - **Only on your own computer.**  The server runs workflows, so it accepts local
   requests only, and none from other web pages.  It has no password: on a shared
-  login node other users could reach it.
+  login node other users could reach its port.  For a cluster, see
+  [The canvas on a cluster](remote-canvas.md).

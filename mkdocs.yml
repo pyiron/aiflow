@@ -29,6 +29,7 @@ nav:
   - User Guide:
     - Settings: user-guide/settings.md
     - Canvas in Claude Code: user-guide/claude-code.md
+    - Canvas on a cluster: user-guide/remote-canvas.md
     - Module Reloading: MODULE_RELOADING.md
   - Execution:
     - Executors: execution/executors.md

@@ -15,6 +15,7 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 from tornado.httpclient import AsyncHTTPClient
+from tornado.simple_httpclient import HTTPStreamClosedError
 
 from aiflow.ai.graph_tools import READ_ONLY_TOOLS, TOOL_SPECS
 from aiflow.gui.serve import DEFAULT_PORT
@@ -59,7 +60,14 @@ async def call(port: int, name: str, arguments: dict) -> str:
     except ConnectionError:
         return (
             f"Error: no canvas is open on port {port}. Start the preview server "
-            "that runs `python -m aiflow.gui.serve`, then try again."
+            "that runs `python -m aiflow.gui.serve`, or ask the user to connect to "
+            "the cluster (`python -m aiflow.gui.remote`), then try again."
+        )
+    except HTTPStreamClosedError:
+        return (
+            "Error: the connection to the canvas closed before it answered. The call "
+            "may have taken effect, and a run it started may be going on: read the "
+            "workflow (list_nodes) before you repeat it."
         )
     return json.loads(response.body)["text"]
 

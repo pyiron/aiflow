@@ -537,6 +537,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   edits can be undone on the canvas and its runs stopped there.  Setup:
   `docs/user-guide/claude-code.md`.  The `gui` extra now also needs `tornado` and
   `mcp`.
+- **The canvas of an aiflow that runs on a cluster**, on your own computer:
+  `python -m aiflow.gui.remote <login node>` starts the canvas server there and
+  tunnels to it over SSH.  The server keeps running when the connection ends, and
+  listens on a socket only you can open (`aiflow.gui.serve --socket`, `--background`,
+  `--stop`).  See `docs/user-guide/remote-canvas.md`.
 - **Nodes that take a value from the user**, in `aiflow.core.stdlib.inputs`.
   `IntSlider`, `FloatSlider`, `ComboBox`, `Checkbox` and `TextInput` are set on
   the canvas before the run; `Confirm`, `ChooseFrom`, `AskNumber` and `AskText`
